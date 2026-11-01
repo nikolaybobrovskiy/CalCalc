@@ -488,3 +488,12 @@ $RECYCLE.BIN/
 /intermediate_zoom_out_report.md
 /implementation_readiness_report.md
 /goldfish_review_report.md
+
+# CalCalc build output and personal data
+web/node_modules/
+web/dist/
+src/CalCalc.Server/wwwroot/
+*.db
+*.db-shm
+*.db-wal
+backups/

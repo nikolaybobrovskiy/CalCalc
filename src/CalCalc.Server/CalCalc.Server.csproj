@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <UserSecretsId>0237c427-7638-4058-bd51-7e142e9a0afe</UserSecretsId>
+    <RootNamespace>CalCalc.Server</RootNamespace>
+    <!-- The Vue project; its Vite build writes into wwwroot. -->
+    <WebProjectDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../web'))</WebProjectDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+    <PackageReference Include="Serilog.AspNetCore" />
+    <PackageReference Include="Serilog.Sinks.File" />
+  </ItemGroup>
+
+  <!--
+    BuildWeb: runs `npm ci` and `npm run build` in ../../web.
+    It runs before every publish, and before a normal build when called with -p:BuildWeb=true.
+    Until the web project exists it only prints a message.
+  -->
+  <Target Name="BuildWeb">
+    <Message Importance="high" Text="BuildWeb: no web project at $(WebProjectDir), skipped." Condition="!Exists('$(WebProjectDir)/package.json')" />
+    <Exec Command="npm ci" WorkingDirectory="$(WebProjectDir)" Condition="Exists('$(WebProjectDir)/package.json')" />
+    <Exec Command="npm run build" WorkingDirectory="$(WebProjectDir)" Condition="Exists('$(WebProjectDir)/package.json')" />
+    <!-- Files written by the web build did not exist when items were evaluated; add them now so publish copies them. -->
+    <ItemGroup>
+      <Content Include="wwwroot/**" Exclude="@(Content)" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="BuildWebBeforePublish" BeforeTargets="PrepareForPublish" DependsOnTargets="BuildWeb" />
+
+  <Target Name="BuildWebOnDemand" BeforeTargets="Build" DependsOnTargets="BuildWeb" Condition="'$(BuildWeb)' == 'true'" />
+
+</Project>
