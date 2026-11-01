@@ -1,3 +1,4 @@
+using CalCalc.Server.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -11,7 +12,7 @@ namespace CalCalc.Server.Tests;
 /// <summary>
 /// Starts the real app for one test class (use it through <c>IClassFixture</c>).
 /// Each instance gets its own temporary folder; <c>Storage:DataFolder</c> and
-/// <c>Backup:Folder</c> point inside it, so startup work (backup and migration from M2)
+/// <c>Backup:Folder</c> point inside it, so startup work (backup and migration)
 /// runs for real but only on temporary files. Tests use unique food names instead of
 /// resetting the database.
 /// </summary>
@@ -52,13 +53,13 @@ public class TestAppFactory : WebApplicationFactory<Program>
     }
 
     /// <summary>
-    /// Replaces services that must not run in tests. Later milestones add here:
-    /// M2 removes the <c>DatabaseBackupService</c> hosted service with
-    /// <see cref="RemoveHostedService{TService}"/>; M6 replaces the primary handler of
-    /// <c>HermesClient</c> with a <c>FakeHttpMessageHandler</c>.
+    /// Replaces services that must not run in tests: the daily
+    /// <see cref="DatabaseBackupService"/> is removed. M6 adds replacing the primary handler
+    /// of <c>HermesClient</c> with a <c>FakeHttpMessageHandler</c>.
     /// </summary>
     protected virtual void ConfigureTestServices(IServiceCollection services)
     {
+        RemoveHostedService<DatabaseBackupService>(services);
     }
 
     /// <summary>Removes a hosted service registration so it does not start in tests.</summary>
@@ -98,11 +99,28 @@ public class TestAppFactory : WebApplicationFactory<Program>
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>
+    /// Deletes the temporary folder. Retries briefly, because on Windows a file closed a
+    /// moment ago (a pooled SQLite connection, the log file) can still block the delete.
+    /// </summary>
     private void DeleteRootFolder()
     {
-        if (Directory.Exists(RootFolder))
+        for (var attempt = 1; ; attempt++)
         {
-            Directory.Delete(RootFolder, recursive: true);
+            try
+            {
+                if (Directory.Exists(RootFolder))
+                {
+                    Directory.Delete(RootFolder, recursive: true);
+                }
+
+                return;
+            }
+            catch (Exception ex) when (attempt < 10 && ex is IOException or UnauthorizedAccessException)
+            {
+                SqliteConnection.ClearAllPools();
+                Thread.Sleep(100);
+            }
         }
     }
 }

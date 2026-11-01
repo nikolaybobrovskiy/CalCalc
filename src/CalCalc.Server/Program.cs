@@ -1,6 +1,9 @@
 using System.Text.Json.Serialization;
+using CalCalc.Server.Data;
 using CalCalc.Server.Features.Health;
 using CalCalc.Server.Infrastructure;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Serilog;
 
@@ -34,7 +37,23 @@ builder.Services.AddSerilog((services, logger) =>
     {
         logger.WriteTo.Console(formatProvider: System.Globalization.CultureInfo.InvariantCulture);
     }
-});
+},
+// Each host owns and disposes its own logger instead of replacing the static Log.Logger;
+// otherwise parallel test hosts close each other's loggers and leave log files open.
+preserveStaticLogger: true);
+
+builder.Services.AddDbContext<CalCalcDbContext>((services, options) =>
+    options.UseSqlite(new SqliteConnectionStringBuilder
+    {
+        DataSource = services.GetRequiredService<StorageOptions>().DatabasePath,
+    }.ToString()));
+
+// Database startup (backup, then migrate) runs while the host is starting, before the
+// web server and other hosted services start; a failure stops the app. It is a hosted
+// lifecycle service rather than a call after Build() so that it also runs under
+// WebApplicationFactory in tests, which stops Program at Build().
+builder.Services.AddHostedService<DatabaseStartupService>();
+builder.Services.AddHostedService<DatabaseBackupService>();
 
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>

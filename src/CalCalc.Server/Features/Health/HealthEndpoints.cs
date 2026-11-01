@@ -1,10 +1,12 @@
+using CalCalc.Server.Data;
 using CalCalc.Server.Infrastructure;
+using Microsoft.EntityFrameworkCore;
 
 namespace CalCalc.Server.Features.Health;
 
 public sealed record HealthView(string Status, int ApiVersion, string Database);
 
-public static class HealthEndpoints
+public static partial class HealthEndpoints
 {
     /// <summary>
     /// <c>GET /api/health</c>: app and database status. Excluded from the API version check.
@@ -22,14 +24,22 @@ public static class HealthEndpoints
         return app;
     }
 
-    /// <summary>
-    /// Runs a trivial database query and returns <c>ok</c> or <c>error</c>.
-    /// The database context arrives in M2; until then there is nothing to query.
-    /// </summary>
-    private static Task<string> CheckDatabaseAsync(IServiceProvider services, CancellationToken cancellationToken)
+    /// <summary>Runs a trivial database query and returns <c>ok</c> or <c>error</c>.</summary>
+    private static async Task<string> CheckDatabaseAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
-        _ = services;
-        _ = cancellationToken;
-        return Task.FromResult("ok");
+        try
+        {
+            var db = services.GetRequiredService<CalCalcDbContext>();
+            var value = await db.Database.SqlQueryRaw<int>("SELECT 1 AS \"Value\"").SingleAsync(cancellationToken);
+            return value == 1 ? "ok" : "error";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogDatabaseCheckFailed(services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(HealthEndpoints)), ex);
+            return "error";
+        }
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Health check database query failed")]
+    private static partial void LogDatabaseCheckFailed(ILogger logger, Exception exception);
 }
