@@ -8,8 +8,7 @@ namespace CalCalc.Server.Tests;
 
 public sealed class ApiVersionTests(TestAppFactory factory) : IClassFixture<TestAppFactory>
 {
-    // No feature endpoints exist yet in M1; the version check runs before routing,
-    // so any /api path other than health exercises it.
+    // Any /api path other than health goes through the version check.
     private const string ApiPath = "/api/foods";
 
     [Fact]
@@ -34,8 +33,7 @@ public sealed class ApiVersionTests(TestAppFactory factory) : IClassFixture<Test
 
         using var response = await client.GetAsync(new Uri(ApiPath, UriKind.Relative));
 
-        // The request reaches routing; the endpoint itself arrives in M3.
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("1", Assert.Single(response.Headers.GetValues(ApiVersion.HeaderName)));
     }
 
@@ -48,7 +46,7 @@ public sealed class ApiVersionTests(TestAppFactory factory) : IClassFixture<Test
 
         using var response = await client.SendAsync(request);
 
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Fact]

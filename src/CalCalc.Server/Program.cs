@@ -1,6 +1,9 @@
-using System.Text.Json.Serialization;
 using CalCalc.Server.Data;
+using CalCalc.Server.Features.Days;
+using CalCalc.Server.Features.Entries;
+using CalCalc.Server.Features.Foods;
 using CalCalc.Server.Features.Health;
+using CalCalc.Server.Features.Manufacturers;
 using CalCalc.Server.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -55,9 +58,22 @@ builder.Services.AddDbContext<CalCalcDbContext>((services, options) =>
 builder.Services.AddHostedService<DatabaseStartupService>();
 builder.Services.AddHostedService<DatabaseBackupService>();
 
-builder.Services.AddProblemDetails();
+// Errors other than validation errors carry a "category" (wire conventions). Endpoints set
+// it themselves; this fills it in for errors produced by the framework (unmatched routes,
+// status code pages, unhandled exceptions).
+builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
+{
+    if (context.ProblemDetails is not HttpValidationProblemDetails
+        && !context.ProblemDetails.Extensions.ContainsKey("category"))
+    {
+        context.ProblemDetails.Extensions["category"] = ApiErrors.CategoryForStatus(context.ProblemDetails.Status ?? context.HttpContext.Response.StatusCode);
+    }
+});
+// Enums are strings both ways; only a single member name is accepted when reading.
 builder.Services.ConfigureHttpJsonOptions(options =>
-    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+    options.SerializerOptions.Converters.Add(new StrictEnumConverterFactory()));
+
+builder.Services.AddScoped<FoodSearch>();
 
 var app = builder.Build();
 
@@ -70,6 +86,10 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapHealthEndpoints();
+app.MapFoodEndpoints();
+app.MapManufacturerEndpoints();
+app.MapEntryEndpoints();
+app.MapDayEndpoints();
 
 // Front-end routes fall back to index.html; unknown /api paths stay 404.
 app.MapFallbackToFile("{*path:regex(^(?!api(/|$)).*$)}", "index.html");

@@ -22,6 +22,10 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
     {
         ArgumentNullException.ThrowIfNull(modelBuilder);
 
+        modelBuilder.HasDbFunction(typeof(SqlFunctions).GetMethod(nameof(SqlFunctions.Instr))!)
+            .HasName("instr")
+            .IsBuiltIn();
+
         // Decimals use EF's default SQLite mapping (TEXT through a value converter).
         modelBuilder.Entity<Food>(food =>
         {
