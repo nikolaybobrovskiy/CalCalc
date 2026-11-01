@@ -7,10 +7,11 @@ namespace CalCalc.Server.Features.Foods;
 /// <summary>A named amount of a food. <c>Id</c> is null for a new portion.</summary>
 public sealed record PortionDto(int? Id, string? Name, decimal? Grams);
 
-/// <summary>One search result: the food as printed, with its manufacturer name and portions.</summary>
+/// <summary>One search result: the food as printed, with its manufacturer (id and name) and portions.</summary>
 public sealed record FoodSearchItem(
     int Id,
     string Name,
+    int? ManufacturerId,
     string? ManufacturerName,
     bool IsFavorite,
     NutritionBasis Basis,
@@ -25,6 +26,7 @@ public sealed record FoodSearchItem(
 public sealed record FoodView(
     int Id,
     string Name,
+    int? ManufacturerId,
     string? ManufacturerName,
     bool IsFavorite,
     NutritionBasis Basis,
@@ -283,6 +285,7 @@ public static class FoodMapping
         return new FoodSearchItem(
             food.Id,
             food.Name,
+            food.ManufacturerId,
             food.Manufacturer?.Name,
             food.IsFavorite,
             food.Basis,
@@ -300,6 +303,7 @@ public static class FoodMapping
         return new FoodView(
             food.Id,
             food.Name,
+            food.ManufacturerId,
             food.Manufacturer?.Name,
             food.IsFavorite,
             food.Basis,

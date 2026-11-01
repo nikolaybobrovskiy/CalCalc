@@ -95,7 +95,26 @@ public sealed class FoodSearchTests(TestAppFactory factory) : IClassFixture<Test
 
         var item = Assert.Single(results.EnumerateArray());
         Assert.Equal("Greek yogurt 2%", item.GetProperty("name").GetString());
+        Assert.Equal(manufacturer.Id(), item.GetProperty("manufacturerId").GetInt32());
         Assert.Equal($"Danone {token}", item.GetProperty("manufacturerName").GetString());
+    }
+
+    [Fact]
+    public async Task ArchivingManufacturerKeepsItOnItsFoods()
+    {
+        using var client = factory.CreateClient();
+        var token = Api.Token();
+        using var created = await client.PostAsJsonAsync("/api/manufacturers", new { name = $"Prostokvashino {token}" });
+        var manufacturer = await created.Content.ReadFromJsonAsync<JsonElement>();
+        await Api.CreateFoodAsync(client, $"{token} kefir 2.5%", b => b["manufacturerId"] = manufacturer.Id());
+        using var archive = await client.DeleteAsync(new Uri($"/api/manufacturers/{manufacturer.Id()}", UriKind.Relative));
+        archive.EnsureSuccessStatusCode();
+
+        var results = await Api.GetJsonAsync(client, $"/api/foods?q={token}");
+
+        var item = Assert.Single(results.EnumerateArray());
+        Assert.Equal(manufacturer.Id(), item.GetProperty("manufacturerId").GetInt32());
+        Assert.Equal($"Prostokvashino {token}", item.GetProperty("manufacturerName").GetString());
     }
 
     [Fact]

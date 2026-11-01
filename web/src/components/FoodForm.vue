@@ -1,0 +1,214 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import ManufacturerPicker from './ManufacturerPicker.vue'
+import type { FoodDraft } from '@/lib/foodDraft'
+import type { NutritionBasis } from '@/api/types'
+
+const draft = defineModel<FoodDraft>({ required: true })
+const props = withDefaults(defineProps<{
+  /** `log`: also asks for the amount eaten and saves food and entry together. */
+  mode: 'log' | 'edit'
+  errors?: Record<string, string[]>
+  busy?: boolean
+  saveLabel?: string
+  /**
+   * Locks the food fields (not the amount): while a save runs, and after a save whose
+   * outcome is unknown, when the food may already exist and a later save cannot change it.
+   */
+  lockFood?: boolean
+  /** Explains why the food fields are locked; not shown when empty. */
+  lockNotice?: string | null
+}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false, lockNotice: null })
+const emit = defineEmits<{
+  save: []
+  /** True while the manufacturer picker is creating one or holds text that is not a chosen manufacturer. */
+  blocked: [blocked: boolean]
+}>()
+
+const manufacturerBusy = ref(false)
+const manufacturerUnresolved = ref(false)
+
+const blocked = computed(() => manufacturerBusy.value || manufacturerUnresolved.value)
+const saveDisabled = computed(() => props.busy || blocked.value)
+
+watch(blocked, (value) => emit('blocked', value), { immediate: true })
+
+function err(key: string): string[] {
+  return props.errors[key] ?? []
+}
+
+function setBasis(basis: NutritionBasis): void {
+  draft.value.basis = basis
+}
+
+function addPortion(): void {
+  draft.value.portions.push({ id: null, name: '', gramsText: '' })
+}
+
+function removePortion(index: number): void {
+  draft.value.portions.splice(index, 1)
+}
+
+function submit(): void {
+  if (!saveDisabled.value) {
+    emit('save')
+  }
+}
+
+onMounted(() => {
+  // In log mode the name is already typed; start at the nutrition values.
+  if (props.mode === 'log') {
+    void nextTick(() => document.getElementById('food-kcal')?.focus())
+  }
+})
+
+const NUTRIENTS = [
+  { key: 'kcal', label: 'Kcal' },
+  { key: 'protein', label: 'Protein, g' },
+  { key: 'fat', label: 'Fat, g' },
+  { key: 'carbs', label: 'Carbs, g' },
+] as const
+</script>
+
+<template>
+  <form class="food-form" novalidate @submit.prevent="submit">
+    <p v-if="lockNotice" class="muted small" data-test="food-locked">{{ lockNotice }}</p>
+    <fieldset class="food-fields" :disabled="lockFood">
+      <div class="field">
+        <label for="food-name">Name</label>
+        <input id="food-name" v-model="draft.name" class="input" :class="{ invalid: err('name').length }" type="text" maxlength="200" data-test="food-name" />
+        <span v-for="m in err('name')" :key="m" class="field-error">{{ m }}</span>
+      </div>
+
+      <div class="field">
+        <label for="manufacturer">Manufacturer (optional)</label>
+        <ManufacturerPicker
+          v-model="draft.manufacturer"
+          :error="err('manufacturerId')"
+          @busy="manufacturerBusy = $event"
+          @unresolved="manufacturerUnresolved = $event"
+        />
+        <span v-if="manufacturerUnresolved && !manufacturerBusy" class="muted small">Pick a manufacturer from the list, create it, or clear the field.</span>
+      </div>
+
+      <div class="field">
+        <span class="label">Values are</span>
+        <div class="row" role="radiogroup">
+          <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'Per100g'" :class="{ active: draft.basis === 'Per100g' }" data-test="basis-per100g" @click="setBasis('Per100g')">
+            per 100 g
+          </button>
+          <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'PerPortion'" :class="{ active: draft.basis === 'PerPortion' }" data-test="basis-perportion" @click="setBasis('PerPortion')">
+            per portion
+          </button>
+        </div>
+        <span v-for="m in err('basis')" :key="m" class="field-error">{{ m }}</span>
+      </div>
+
+      <div class="grid-2">
+        <div v-for="n in NUTRIENTS" :key="n.key" class="field">
+          <label :for="`food-${n.key}`">{{ n.label }}</label>
+          <input
+            :id="`food-${n.key}`"
+            v-model="draft[n.key]"
+            class="input"
+            :class="{ invalid: err(n.key).length }"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
+            :data-test="`food-${n.key}`"
+          />
+          <span v-for="m in err(n.key)" :key="m" class="field-error">{{ m }}</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="food-portion">Standard portion, g{{ draft.basis === 'PerPortion' ? '' : ' (optional)' }}</label>
+        <input id="food-portion" v-model="draft.standardPortionGrams" class="input" :class="{ invalid: err('standardPortionGrams').length }" type="text" inputmode="decimal" autocomplete="off" data-test="food-portion" />
+        <span v-for="m in err('standardPortionGrams')" :key="m" class="field-error">{{ m }}</span>
+      </div>
+
+      <label class="checkbox">
+        <input v-model="draft.isFavorite" type="checkbox" />
+        Favourite
+      </label>
+
+      <div class="field portions">
+        <span class="label">Named portions</span>
+        <div v-for="(portion, index) in draft.portions" :key="index" class="portion">
+          <div class="row">
+            <input v-model="portion.name" class="input name" :class="{ invalid: err(`portions[${index}].name`).length }" type="text" maxlength="50" placeholder="Name, e.g. slice" :aria-label="`Portion ${index + 1} name`" />
+            <input v-model="portion.gramsText" class="input grams" :class="{ invalid: err(`portions[${index}].grams`).length }" type="text" inputmode="decimal" placeholder="g" :aria-label="`Portion ${index + 1} grams`" />
+            <button type="button" class="btn btn-icon btn-danger" :aria-label="`Remove portion ${index + 1}`" @click="removePortion(index)">✕</button>
+          </div>
+          <span v-for="m in [...err(`portions[${index}]`), ...err(`portions[${index}].name`), ...err(`portions[${index}].grams`), ...err(`portions[${index}].id`)]" :key="m" class="field-error">{{ m }}</span>
+        </div>
+        <button type="button" class="btn btn-small" @click="addPortion">Add portion</button>
+      </div>
+    </fieldset>
+
+    <div v-if="mode === 'log'" class="field amount">
+      <label for="food-amount">Amount eaten, g</label>
+      <input id="food-amount" v-model="draft.amountGrams" class="input" :class="{ invalid: err('grams').length }" type="text" inputmode="decimal" autocomplete="off" data-test="food-amount" />
+      <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
+    </div>
+
+    <slot />
+
+    <button type="submit" class="btn btn-primary save" :disabled="saveDisabled" data-test="food-save">{{ saveLabel }}</button>
+  </form>
+</template>
+
+<style scoped>
+.food-form {
+  padding: var(--space-2) 0;
+}
+
+.food-fields {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.small {
+  font-size: var(--font-small);
+}
+
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--touch);
+  margin-bottom: var(--space-3);
+}
+
+.checkbox input {
+  width: 22px;
+  height: 22px;
+}
+
+.portion {
+  margin-bottom: var(--space-2);
+}
+
+.portion .row {
+  flex-wrap: nowrap;
+}
+
+.portion .name {
+  flex: 2;
+}
+
+.portion .grams {
+  flex: 1;
+}
+
+.amount {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.save {
+  width: 100%;
+}
+</style>

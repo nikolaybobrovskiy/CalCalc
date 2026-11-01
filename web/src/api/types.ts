@@ -1,0 +1,105 @@
+// TypeScript mirrors of the server DTOs (design: wire conventions, items 16, 19, 20, 22, 23).
+// JSON is camelCase, enums are strings, dates are yyyy-MM-dd, optional fields are null.
+
+export type NutritionBasis = 'Per100g' | 'PerPortion'
+export type FoodSource = 'Manual' | 'Label' | 'Estimate'
+
+export interface NutritionValues {
+  kcal: number
+  protein: number
+  fat: number
+  carbs: number
+}
+
+export interface PortionDto {
+  id: number | null
+  name: string | null
+  grams: number | null
+}
+
+export interface FoodSearchItem {
+  id: number
+  name: string
+  manufacturerId: number | null
+  manufacturerName: string | null
+  isFavorite: boolean
+  basis: NutritionBasis
+  kcal: number
+  protein: number
+  fat: number
+  carbs: number
+  standardPortionGrams: number | null
+  portions: PortionDto[]
+}
+
+export interface FoodView extends FoodSearchItem {
+  source: FoodSource
+  isArchived: boolean
+}
+
+/** Food create and update body. Values may be null so the server reports a missing value as a field error. */
+export interface FoodInput {
+  name: string | null
+  manufacturerId: number | null
+  basis: NutritionBasis | null
+  kcal: number | null
+  protein: number | null
+  fat: number | null
+  carbs: number | null
+  standardPortionGrams: number | null
+  isFavorite: boolean
+  source: FoodSource | null
+  portions: PortionDto[]
+}
+
+export interface ManufacturerView {
+  id: number
+  name: string
+}
+
+export interface ManufacturerInput {
+  name: string
+}
+
+/** Exactly one of foodId / newFood and exactly one of grams / portionFraction. */
+export interface EntryCreate {
+  id: string
+  date: string
+  foodId: number | null
+  newFood: FoodInput | null
+  grams: number | null
+  portionFraction: number | null
+}
+
+/** At most one of grams / portionFraction; with neither, the amount stays unchanged. */
+export interface EntryUpdate {
+  date: string
+  grams: number | null
+  portionFraction: number | null
+}
+
+export interface EntryView {
+  id: string
+  date: string
+  foodId: number
+  foodName: string
+  manufacturerName: string | null
+  grams: number
+  portionFraction: number | null
+  kcal: number
+  protein: number
+  fat: number
+  carbs: number
+}
+
+export interface DayView {
+  date: string
+  totals: NutritionValues
+  entries: EntryView[]
+}
+
+export interface HealthView {
+  status: string
+  apiVersion: number
+  database: 'ok' | 'error'
+}

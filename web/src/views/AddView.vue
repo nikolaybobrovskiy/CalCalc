@@ -1,0 +1,248 @@
+<script setup lang="ts">
+import { computed, ref, shallowRef, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import SearchBox from '@/components/SearchBox.vue'
+import FoodResultList from '@/components/FoodResultList.vue'
+import AmountPanel, { type AmountValue } from '@/components/AmountPanel.vue'
+import FoodForm from '@/components/FoodForm.vue'
+import SaveStatus from '@/components/SaveStatus.vue'
+import { ApiError, setFavorite } from '@/api/client'
+import type { FoodInput, FoodSearchItem } from '@/api/types'
+import { useFoodSearch } from '@/composables/useFoodSearch'
+import { useSave } from '@/composables/useSave'
+import { useToasts } from '@/composables/useToasts'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
+import { isValidDate, todayLocal, dateLabel } from '@/lib/date'
+import { draftToInput, emptyDraft, errorsUnder, type FoodDraft } from '@/lib/foodDraft'
+import { parseNumber } from '@/lib/nutrition'
+
+const route = useRoute()
+const router = useRouter()
+const { show } = useToasts()
+
+const date = computed(() => {
+  const q = route.query.date
+  return typeof q === 'string' && isValidDate(q) ? q : todayLocal()
+})
+
+const { query, results, resultsQuery, loading, error: searchError, refresh } = useFoodSearch()
+const searchBox = ref<InstanceType<typeof SearchBox> | null>(null)
+
+type Mode = 'search' | 'amount' | 'create'
+const mode = ref<Mode>('search')
+const selected = shallowRef<FoodSearchItem | null>(null)
+const amount = ref<AmountValue>({ gramsText: '', fraction: null })
+const draft = ref<FoodDraft>(emptyDraft())
+const clientErrors = ref<Record<string, string[]>>({})
+
+// One save (one entry id) per form: picking a food or opening the create form starts a new one.
+const saver = shallowRef(useSave())
+const busy = computed(() => saver.value.state.value === 'saving')
+/** The new-food form is blocked by its manufacturer picker (creating, or unresolved text). */
+const formBlocked = ref(false)
+/**
+ * The new food exactly as the first attempt sent it. While its outcome is unknown the food
+ * may already exist with these values, and a later save cannot change it, so retries send
+ * this copy and the food fields stay locked (`foodLocked`). Only the amount can change; the
+ * 200-then-PUT path in useSave brings the saved entry in line with it.
+ */
+const sentFood = shallowRef<FoodInput | null>(null)
+/** The food fields are locked while a save runs and after one ended without an answer. */
+const foodLocked = computed(() => busy.value || sentFood.value !== null)
+watch(() => saver.value.state.value, (state) => {
+  // A 400 on the create request is a definitive answer: the server checks for an existing
+  // entry id first, and a rejected request writes nothing, so the food can be corrected
+  // again. A 400 on the follow-up PUT is different: the food and entry already exist.
+  if (state === 'failed' && saver.value.error.value?.kind === 'validation' && !saver.value.entryExists.value) {
+    sentFood.value = null
+  }
+})
+
+/** Text shown above locked food fields; null while a save is running. */
+const lockNotice = computed(() => {
+  if (busy.value || sentFood.value === null) {
+    return null
+  }
+  return saver.value.state.value === 'uncertain'
+    ? 'Not sure the last save went through, so the food stays as it was sent. The amount can still change.'
+    : 'The food was already sent and may be saved, so it stays as it was sent. The amount can still change.'
+})
+
+const dirty = computed(() =>
+  (mode.value === 'amount' && amount.value.gramsText.trim() !== '')
+  || mode.value === 'create'
+  || saver.value.state.value === 'uncertain'
+  || saver.value.state.value === 'failed')
+useUnsavedChanges(dirty)
+
+/** "Create '<text>'" shows when a finished search for the typed text found nothing. */
+const createText = computed(() => {
+  const text = query.value.trim()
+  return text && !loading.value && resultsQuery.value === query.value && results.value.length === 0 ? text : null
+})
+
+const amountErrors = computed(() => saver.value.error.value?.fieldErrors ?? {})
+const formErrors = computed(() => {
+  const server = saver.value.error.value?.fieldErrors ?? {}
+  return { ...errorsUnder(server, 'newFood.'), grams: server.grams ?? [], portionFraction: server.portionFraction ?? [], ...clientErrors.value }
+})
+
+function select(item: FoodSearchItem): void {
+  selected.value = item
+  amount.value = { gramsText: '', fraction: null }
+  saver.value = useSave()
+  mode.value = 'amount'
+}
+
+function openCreate(text: string): void {
+  draft.value = emptyDraft(text)
+  clientErrors.value = {}
+  sentFood.value = null
+  saver.value = useSave()
+  mode.value = 'create'
+}
+
+const UNCERTAIN_LEAVE = 'Not sure the last save went through. Leave this form anyway? Check the day screen before logging it again.'
+
+function backToSearch(): void {
+  // Leaving drops this form and its entry id; a later save of the same food would get a new id.
+  if (saver.value.state.value === 'uncertain' && !window.confirm(UNCERTAIN_LEAVE)) {
+    return
+  }
+  mode.value = 'search'
+  selected.value = null
+  void Promise.resolve().then(() => searchBox.value?.focus())
+}
+
+// The same question for browser or system Back and any other way of leaving the screen.
+onBeforeRouteLeave(() => saver.value.state.value !== 'uncertain' || window.confirm(UNCERTAIN_LEAVE))
+
+async function toggleFavorite(item: FoodSearchItem): Promise<void> {
+  try {
+    await setFavorite(item.id, !item.isFavorite)
+  } catch (e) {
+    show(e instanceof ApiError ? e.message : 'Could not change the favourite.')
+  }
+  await refresh()
+}
+
+function finish(): void {
+  show('Saved')
+  void router.push(date.value === todayLocal() ? { name: 'today' } : { name: 'day', params: { date: date.value } })
+}
+
+async function saveAmount(): Promise<void> {
+  const food = selected.value
+  if (!food || busy.value) {
+    return
+  }
+  const fraction = amount.value.fraction
+  const grams = fraction == null ? parseNumber(amount.value.gramsText) : null
+  // The same checks as the disabled Save button, so Retry cannot send a bad amount.
+  if (fraction == null && (grams == null || !Number.isFinite(grams) || grams <= 0)) {
+    return
+  }
+  const entry = await saver.value.saveEntry({
+    date: date.value,
+    foodId: food.id,
+    newFood: null,
+    grams,
+    portionFraction: fraction,
+  })
+  if (entry) {
+    finish()
+  }
+}
+
+async function saveNewFood(): Promise<void> {
+  if (busy.value) {
+    return
+  }
+  const errors: Record<string, string[]> = {}
+  let food = sentFood.value
+  if (food === null) {
+    // The same gate as the form's Save button: Retry must not bypass a pending manufacturer.
+    if (formBlocked.value) {
+      return
+    }
+    const built = draftToInput(draft.value)
+    Object.assign(errors, built.errors)
+    food = built.input
+  }
+  const grams = parseNumber(draft.value.amountGrams)
+  // The same checks as the server's amount rule; an empty amount would otherwise mean
+  // "unchanged" in the follow-up PUT for an entry that already exists.
+  if (grams == null || !Number.isFinite(grams) || grams <= 0) {
+    errors.grams = ['Enter a number of grams.']
+  }
+  clientErrors.value = errors
+  if (Object.keys(errors).length > 0) {
+    return
+  }
+  // From the first attempt on, the food is fixed until a definitive rejection (see sentFood).
+  sentFood.value = food
+  const entry = await saver.value.saveEntry({
+    date: date.value,
+    foodId: null,
+    newFood: food,
+    grams,
+    portionFraction: null,
+  })
+  if (entry) {
+    finish()
+  }
+}
+
+function retry(): void {
+  if (mode.value === 'create') {
+    void saveNewFood()
+  } else {
+    void saveAmount()
+  }
+}
+</script>
+
+<template>
+  <main class="page">
+    <header class="page-header">
+      <button v-if="mode !== 'search'" type="button" class="btn btn-icon" aria-label="Back to search" @click="backToSearch">←</button>
+      <RouterLink v-else class="btn btn-icon" aria-label="Back to the day" :to="date === todayLocal() ? { name: 'today' } : { name: 'day', params: { date } }">←</RouterLink>
+      <h1>Add · {{ dateLabel(date) }}</h1>
+    </header>
+
+    <template v-if="mode === 'search'">
+      <SearchBox ref="searchBox" v-model="query" autofocus />
+      <p v-if="searchError" class="error-text">
+        {{ searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message }}
+        <button type="button" class="btn btn-small" @click="refresh">Retry</button>
+      </p>
+      <FoodResultList :items="results" :create-text="createText" @select="select" @toggle-favorite="toggleFavorite" @create="openCreate" />
+      <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted">
+        No foods yet. Type a name to create one.
+      </p>
+    </template>
+
+    <template v-else-if="mode === 'amount' && selected">
+      <AmountPanel v-model="amount" :food="selected" :busy="busy" :errors="amountErrors" @save="saveAmount">
+        <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="retry" />
+      </AmountPanel>
+      <RouterLink class="btn btn-small" :to="{ name: 'food', params: { id: selected.id } }">Edit food</RouterLink>
+    </template>
+
+    <template v-else-if="mode === 'create'">
+      <FoodForm
+        v-model="draft"
+        mode="log"
+        :errors="formErrors"
+        :busy="busy"
+        :lock-food="foodLocked"
+        :lock-notice="lockNotice"
+        save-label="Save food and entry"
+        @blocked="formBlocked = $event"
+        @save="saveNewFood"
+      >
+        <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="retry" />
+      </FoodForm>
+    </template>
+  </main>
+</template>
