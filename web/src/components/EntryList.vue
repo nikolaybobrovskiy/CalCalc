@@ -24,7 +24,8 @@ function amountText(entry: EntryView): string {
           {{ entry.foodName }}<span v-if="entry.manufacturerName" class="muted"> · {{ entry.manufacturerName }}</span>
         </span>
         <span class="amount muted">
-          {{ amountText(entry) }}
+          {{ amountText(entry) }}<span class="pfc" data-test="entry-pfc" title="Protein, fat, carbs, g">
+            · {{ formatAmount(entry.protein) }} {{ formatAmount(entry.fat) }} {{ formatAmount(entry.carbs) }}</span>
         </span>
         <span class="kcal" data-test="entry-kcal">{{ formatAmount(entry.kcal) }} kcal</span>
       </button>
