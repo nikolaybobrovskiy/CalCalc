@@ -46,10 +46,10 @@ function setBasis(basis: NutritionBasis): void {
   void nextTick(() => document.getElementById('food-kcal')?.focus())
 }
 
-/** Whether the standard portion checkbox shows: the food has a weight, or is given per portion. */
+/** Whether the standard portion checkbox shows: only a per-100 g food that has a portion weight. */
 const canUseStandardPortion = computed(() => {
   const weight = parseNumber(draft.value.standardPortionGrams)
-  return draft.value.basis === 'PerPortion' || (weight != null && Number.isFinite(weight) && weight > 0)
+  return draft.value.basis === 'Per100g' && weight != null && Number.isFinite(weight) && weight > 0
 })
 /** A per-portion food with no weight: its amount is only ever a fraction, never grams. */
 const portionOnly = computed(() => draft.value.basis === 'PerPortion')
@@ -80,10 +80,14 @@ function chooseFraction(value: number): void {
   draft.value.amountFraction = value
 }
 
-// The checkbox is only offered while the food has a weight or is per portion; when that stops being
-// true (the weight is cleared, or the basis goes back to per 100 g), a ticked box is cleared too.
+// The checkbox is only offered for a per-100 g food with a weight; when that stops being true
+// (the weight is cleared, or the basis becomes per portion), a ticked box is cleared too, and a
+// per-portion amount starts again at one portion.
 watch(canUseStandardPortion, (usable) => {
   if (!usable) {
+    if (draft.value.standardPortion) {
+      draft.value.amountFraction = 1
+    }
     draft.value.standardPortion = false
   }
 })

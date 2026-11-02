@@ -154,6 +154,25 @@ describe('AddView user-test notes', () => {
     expect((wrapper.find('[data-test="food-amount"]').element as HTMLInputElement).value).toBe('300')
   })
 
+  it('drops a ticked checkbox when the basis becomes per portion, leaving an editable amount of 1', async () => {
+    await openAddView()
+    await searchNothing('Soup')
+    await wrapper.find('[data-test="create-food"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="food-portion"]').setValue('250')
+    await wrapper.find('[data-test="standard-portion"]').setValue(true)
+    await flushPromises()
+
+    await wrapper.find('[data-test="basis-perportion"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="standard-portion"]').exists()).toBe(false)
+    const amount = wrapper.find('[data-test="food-amount"]')
+    expect(amount.element.hasAttribute('disabled')).toBe(false)
+    expect((amount.element as HTMLInputElement).value).toBe('1')
+    expect(wrapper.find('[data-test="food-fraction-0.5"]').element.hasAttribute('disabled')).toBe(false)
+  })
+
   // Note 3: pressing a basis button moves focus to the Kcal field.
   it('moves focus to Kcal when "per 100 g" or "per portion" is pressed', async () => {
     await openAddView()
@@ -184,8 +203,8 @@ describe('AddView user-test notes', () => {
     await wrapper.find('[data-test="food-carbs"]').setValue('20')
     await flushPromises()
 
-    // No weight: no checkbox; the amount is a fraction, default 1, not grams.
-    expect(wrapper.find('[data-test="standard-portion"]').exists()).toBe(true)
+    // Per portion: no checkbox; the amount is a fraction, default 1, not grams.
+    expect(wrapper.find('[data-test="standard-portion"]').exists()).toBe(false)
     expect((wrapper.find('[data-test="food-amount"]').element as HTMLInputElement).value).toBe('1')
 
     await wrapper.find('[data-test="food-fraction-0.5"]').trigger('click')

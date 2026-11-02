@@ -42,8 +42,8 @@ function onPicked(event: Event): void {
       <span v-if="dateLabel(date) !== date" class="muted small">{{ date }}</span>
     </button>
     <input ref="picker" class="native-picker" type="date" :value="date" aria-label="Pick a date" @change="onPicked" />
-    <button type="button" class="btn btn-icon" aria-label="Next day" @click="emit('change', addDays(date, 1))">→</button>
     <button v-if="!isToday" type="button" class="btn btn-small" @click="emit('change', todayLocal())">Today</button>
+    <button type="button" class="btn btn-icon" aria-label="Next day" @click="emit('change', addDays(date, 1))">→</button>
   </div>
 </template>
 
