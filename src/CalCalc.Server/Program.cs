@@ -91,8 +91,10 @@ app.MapManufacturerEndpoints();
 app.MapEntryEndpoints();
 app.MapDayEndpoints();
 
-// Front-end routes fall back to index.html; unknown /api paths stay 404.
-app.MapFallbackToFile("{*path:regex(^(?!api(/|$)).*$)}", "index.html");
+// Front-end routes fall back to index.html; unknown /api paths stay 404. Paths that
+// look like files (sw.js, assets) are left to the static files middleware, so a
+// missing file is a 404 and not index.html.
+app.MapFallbackToFile("{*path:nonfile:regex(^(?!api(/|$)).*$)}", "index.html");
 
 await app.RunAsync();
 
