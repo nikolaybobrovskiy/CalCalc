@@ -14,6 +14,8 @@ const props = withDefaults(defineProps<{
   /**
    * Locks the food fields (not the amount): while a save runs, and after a save whose
    * outcome is unknown, when the food may already exist and a later save cannot change it.
+   * The amount is disabled on its own while a save runs (`busy`); after an unknown outcome
+   * it can still change, and the retry sends it.
    */
   lockFood?: boolean
   /** Explains why the food fields are locked; not shown when empty. */
@@ -148,7 +150,7 @@ const NUTRIENTS = [
 
     <div v-if="mode === 'log'" class="field amount">
       <label for="food-amount">Amount eaten, g</label>
-      <input id="food-amount" v-model="draft.amountGrams" class="input" :class="{ invalid: err('grams').length }" type="text" inputmode="decimal" autocomplete="off" data-test="food-amount" />
+      <input id="food-amount" v-model="draft.amountGrams" class="input" :class="{ invalid: err('grams').length }" type="text" inputmode="decimal" autocomplete="off" :disabled="busy" data-test="food-amount" />
       <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
     </div>
 

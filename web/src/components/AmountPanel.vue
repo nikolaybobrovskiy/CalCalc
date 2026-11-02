@@ -114,6 +114,7 @@ onMounted(() => {
         inputmode="decimal"
         autocomplete="off"
         :value="model.gramsText"
+        :disabled="busy"
         data-test="amount-grams"
         @input="onGramsInput"
       />
@@ -131,6 +132,7 @@ onMounted(() => {
           class="btn"
           :class="{ active: model.fraction === fraction.value }"
           :data-test="`fraction-${fraction.value}`"
+          :disabled="busy"
           @click="chooseFraction(fraction.value)"
         >
           {{ fraction.label }}
@@ -141,7 +143,7 @@ onMounted(() => {
     <div v-if="food.portions.length > 0" class="field">
       <span class="label">Portions</span>
       <div class="row">
-        <button v-for="portion in food.portions" :key="portion.id ?? portion.name ?? ''" type="button" class="btn" @click="choosePortion(portion)">
+        <button v-for="portion in food.portions" :key="portion.id ?? portion.name ?? ''" type="button" class="btn" :disabled="busy" :data-test="`portion-${portion.name}`" @click="choosePortion(portion)">
           {{ portion.name }} ({{ formatAmount(portion.grams ?? 0) }} g)
         </button>
       </div>

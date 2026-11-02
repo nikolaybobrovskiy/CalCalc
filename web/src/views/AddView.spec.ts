@@ -1,12 +1,14 @@
-// The AddView save of a new food with its entry, through the real component: one test per
-// row of the save-flow state table (field lock, what Retry and Save send, status, Back).
+// The AddView save of an entry (a new food with its entry, or a chosen food's amount), through
+// the real component: one test per row of the save-flow state table (field lock, what Retry
+// and Save send, status, Back) plus the rows for leaving while the save is still running.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { h, type Component } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError, type ApiResponse } from '@/api/client'
-import type { EntryCreate, EntryUpdate, EntryView } from '@/api/types'
+import type { EntryCreate, EntryUpdate, EntryView, FoodSearchItem } from '@/api/types'
 import FoodResultList from '@/components/FoodResultList.vue'
+import { useToasts } from '@/composables/useToasts'
 import AddView from './AddView.vue'
 
 const api = vi.hoisted(() => ({
@@ -32,27 +34,49 @@ function saved(overrides: Partial<EntryView> = {}): EntryView {
   }
 }
 
-const Stub = { render: () => h('p', 'day screen') }
+const FOOD: FoodSearchItem = {
+  id: 12, name: 'Syrniki with raisins', manufacturerId: null, manufacturerName: null, isFavorite: false,
+  basis: 'Per100g', kcal: 220, protein: 15, fat: 10, carbs: 18, standardPortionGrams: 200, portions: [],
+}
+
+const Stub: Component = { render: () => h('p', 'day screen') }
 
 let router: Router
 let wrapper: VueWrapper
 let creates: EntryCreate[]
 let updates: { id: string; body: EntryUpdate }[]
+/** Lets the food screen's lazy part finish loading; used by the slow-destination test. */
+let releaseFood: (() => void) | null = null
 
-async function openCreateForm(): Promise<void> {
+async function openAddView(options: { foodRoute?: 'slow' | 'broken' } = {}): Promise<void> {
   router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/', name: 'today', component: Stub },
       { path: '/day/:date', name: 'day', component: Stub },
       { path: '/add', name: 'add', component: AddView },
-      { path: '/food/:id', name: 'food', component: Stub },
+      // The real app loads the food editor on demand, so leaving the add screen can take a moment.
+      {
+        path: '/food/:id',
+        name: 'food',
+        component: options.foodRoute === 'slow'
+          ? () => new Promise<Component>((resolve) => { releaseFood = () => resolve(Stub) })
+          : options.foodRoute === 'broken'
+            ? async () => { throw new Error('The food screen could not be loaded.') }
+            : Stub,
+      },
     ],
   })
+  // A real entry behind the add screen, so browser Back is a history step.
+  await router.push({ name: 'today' })
   await router.push({ name: 'add', query: { date: DATE } })
   await router.isReady()
   wrapper = mount(RouterView, { global: { plugins: [router] }, attachTo: document.body })
   await flushPromises()
+}
+
+async function openCreateForm(): Promise<void> {
+  await openAddView()
   wrapper.findComponent(FoodResultList).vm.$emit('create', 'Syrniki with raisins')
   await flushPromises()
   await wrapper.find('[data-test="food-kcal"]').setValue('220')
@@ -60,6 +84,13 @@ async function openCreateForm(): Promise<void> {
   await wrapper.find('[data-test="food-fat"]').setValue('10')
   await wrapper.find('[data-test="food-carbs"]').setValue('18')
   await wrapper.find('[data-test="food-amount"]').setValue('150')
+}
+
+/** Picks a food from the result list, which opens the amount panel. */
+async function openAmountPanel(food: FoodSearchItem = FOOD, options: { foodRoute?: 'slow' | 'broken' } = {}): Promise<void> {
+  await openAddView(options)
+  wrapper.findComponent(FoodResultList).vm.$emit('select', food)
+  await flushPromises()
 }
 
 async function save(): Promise<void> {
@@ -74,10 +105,18 @@ async function retry(): Promise<void> {
   await flushPromises()
 }
 
+/** Browser or system Back: a real history step, not a router push. */
+async function historyBack(): Promise<void> {
+  router.back()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await flushPromises()
+}
+
 const locked = (): boolean => wrapper.find('fieldset').element.hasAttribute('disabled')
 const status = (): string => wrapper.find('[data-test="save-status"]').text()
 const hasRetry = (): boolean => wrapper.find('[data-test="save-status"] button').exists()
 const routeName = (): unknown => router.currentRoute.value.name
+const toastMessages = (): string[] => useToasts().toasts.map((toast) => toast.message)
 
 /** The first create answers with `first`; later ones answer with `next`. */
 function createAnswers(first: () => Promise<ApiResponse<EntryView>>, next: () => Promise<ApiResponse<EntryView>>): void {
@@ -87,10 +126,22 @@ function createAnswers(first: () => Promise<ApiResponse<EntryView>>, next: () =>
   })
 }
 
+/** Every create stays pending until the test answers it, in the order they were sent. */
+function createHangs(): ((response: ApiResponse<EntryView>) => void)[] {
+  const answers: ((response: ApiResponse<EntryView>) => void)[] = []
+  api.createEntry.mockImplementation((body: EntryCreate) => {
+    creates.push(structuredClone(body))
+    return new Promise<ApiResponse<EntryView>>((resolve) => {
+      answers.push(resolve)
+    })
+  })
+  return answers
+}
+
 const unreachable = () => Promise.reject(new ApiError('unreachable', 'The server cannot be reached.'))
 const created = (grams = 150) => Promise.resolve({ status: 201, data: saved({ grams }) })
 
-describe('AddView new food and entry save', () => {
+describe('AddView save flow', () => {
   beforeEach(() => {
     creates = []
     updates = []
@@ -100,6 +151,8 @@ describe('AddView new food and entry save', () => {
       updates.push({ id, body })
       return saved({ grams: body.grams ?? 150 })
     })
+    const { dismiss, toasts } = useToasts()
+    toasts.slice().forEach((toast) => dismiss(toast.id))
   })
 
   afterEach(() => {
@@ -116,11 +169,7 @@ describe('AddView new food and entry save', () => {
   })
 
   it('locks the food and disables Save while sending, then leaves on 201 (sending, saved)', async () => {
-    let answer: (r: ApiResponse<EntryView>) => void = () => {}
-    api.createEntry.mockImplementation((body: EntryCreate) => {
-      creates.push(structuredClone(body))
-      return new Promise((resolve) => { answer = resolve })
-    })
+    const answers = createHangs()
     await openCreateForm()
     await wrapper.find('form').trigger('submit')
     await flushPromises()
@@ -131,7 +180,7 @@ describe('AddView new food and entry save', () => {
     expect(hasRetry()).toBe(false)
     expect(creates[0]).toMatchObject({ date: DATE, foodId: null, grams: 150, newFood: { name: 'Syrniki with raisins', kcal: 220 } })
 
-    answer({ status: 201, data: saved() })
+    answers[0]({ status: 201, data: saved() })
     await flushPromises()
     expect(routeName()).toBe('day')
   })
@@ -272,13 +321,15 @@ describe('AddView new food and entry save', () => {
     expect(updates).toHaveLength(0)
   })
 
-  it('sends nothing for an empty or invalid amount, on Save and on Retry', async () => {
+  it('sends nothing for an empty, zero, negative or invalid amount, on Save and on Retry', async () => {
     createAnswers(unreachable, created)
     await openCreateForm()
-    await wrapper.find('[data-test="food-amount"]').setValue('')
-    await save()
-    expect(creates).toHaveLength(0)
-    expect(wrapper.text()).toContain('Enter a number of grams.')
+    for (const amount of ['', '0', '-20', 'abc']) {
+      await wrapper.find('[data-test="food-amount"]').setValue(amount)
+      await save()
+      expect(creates).toHaveLength(0)
+      expect(wrapper.text()).toContain('Enter a number of grams.')
+    }
 
     await wrapper.find('[data-test="food-amount"]').setValue('150')
     await save()
@@ -319,20 +370,289 @@ describe('AddView new food and entry save', () => {
     expect(wrapper.find('[data-test="search-input"]').exists()).toBe(true)
   })
 
+  it('gives the form up once the in-app Back is confirmed, so nothing asks or saves again', async () => {
+    const answers = createHangs()
+    await openAmountPanel()
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    await wrapper.find('button[aria-label="Back to search"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="search-input"]').exists()).toBe(true)
+
+    // The abandoned request answers on the search screen: no toast and no navigation.
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(routeName()).toBe('add')
+    expect(toastMessages()).not.toContain('Saved')
+
+    // Leaving the screen asks nothing now: the form and its entry id were given up.
+    await wrapper.find(`a[href="/day/${DATE}"]`).trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(routeName()).toBe('day')
+  })
+
   it('asks before browser Back leaves an uncertain save', async () => {
     createAnswers(unreachable, created)
     await openCreateForm()
     await save()
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
 
-    await router.push({ name: 'today' })
+    await historyBack()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(routeName()).toBe('add')
+
+    confirm.mockReturnValue(true)
+    await historyBack()
+    expect(routeName()).toBe('today')
+  })
+
+  it('asks before the in-app Back leaves a save that is still running, and one entry is logged', async () => {
+    // The round-4 reproduction: Save, then Back while the request runs. Before the fix the form
+    // was dropped without a question, so the same food could be logged again under a new id.
+    const answers = createHangs()
+    await openAmountPanel()
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    expect(status()).toContain('Saving')
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+
+    await wrapper.find('button[aria-label="Back to search"]').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(wrapper.find('[data-test="amount-grams"]').exists()).toBe(true)
+
+    // Staying keeps the form and its entry id, so this answer is the only entry logged.
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(creates).toHaveLength(1)
+    expect(routeName()).toBe('day')
+    expect(toastMessages()).toContain('Saved')
+  })
+
+  it('asks before browser Back leaves a save that is still running', async () => {
+    createHangs()
+    await openAmountPanel()
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+
+    await historyBack()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(routeName()).toBe('add')
+
+    confirm.mockReturnValue(true)
+    await historyBack()
+    expect(routeName()).toBe('today')
+  })
+
+  it('asks before the Edit food link leaves a save that is still running', async () => {
+    createHangs()
+    await openAmountPanel()
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+
+    await wrapper.find('a[href="/food/12"]').trigger('click')
     await flushPromises()
     expect(confirm).toHaveBeenCalledOnce()
     expect(routeName()).toBe('add')
 
     confirm.mockReturnValue(true)
-    await router.push({ name: 'today' })
+    await wrapper.find('a[href="/food/12"]').trigger('click')
+    await flushPromises()
+    expect(routeName()).toBe('food')
+  })
+
+  it('locks the amount while a new food and its entry are saved', async () => {
+    const answers = createHangs()
+    await openCreateForm()
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="food-amount"]').element.hasAttribute('disabled')).toBe(true)
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(routeName()).toBe('day')
+  })
+
+  it('locks the grams and the portion buttons while a chosen food is saved', async () => {
+    const answers = createHangs()
+    await openAmountPanel()
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+
+    expect(wrapper.find('[data-test="amount-grams"]').element.hasAttribute('disabled')).toBe(true)
+    expect(wrapper.find('[data-test="fraction-0.5"]').element.hasAttribute('disabled')).toBe(true)
+    expect(wrapper.find('[data-test="fraction-1"]').element.hasAttribute('disabled')).toBe(true)
+
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(creates[0].grams).toBe(150)
+    expect(routeName()).toBe('day')
+  })
+
+  it('locks the named portion buttons while a chosen food is saved', async () => {
+    const answers = createHangs()
+    const glass: FoodSearchItem = { ...FOOD, portions: [{ id: 3, name: 'Glass', grams: 250 }] }
+    await openAmountPanel(glass)
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+
+    expect(wrapper.find('[data-test="fraction-1.5"]').element.hasAttribute('disabled')).toBe(true)
+    expect(wrapper.find('[data-test="portion-Glass"]').element.hasAttribute('disabled')).toBe(true)
+
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(routeName()).toBe('day')
+  })
+
+  it('does not let a finished save act on the form that replaced it', async () => {
+    const answers = createHangs()
+    await openAmountPanel()
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+
+    // Leave while the request runs, then open another form and save it.
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await wrapper.find('button[aria-label="Back to search"]').trigger('click')
+    await flushPromises()
+    wrapper.findComponent(FoodResultList).vm.$emit('create', 'Yogurt')
+    await flushPromises()
+    await wrapper.find('[data-test="food-kcal"]').setValue('60')
+    await wrapper.find('[data-test="food-protein"]').setValue('5')
+    await wrapper.find('[data-test="food-fat"]').setValue('3.2')
+    await wrapper.find('[data-test="food-carbs"]').setValue('4')
+    await wrapper.find('[data-test="food-amount"]').setValue('100')
+    await save()
+
+    expect(creates).toHaveLength(2)
+    expect(creates[1].id).not.toBe(creates[0].id)
+
+    // The abandoned save answers first: no toast, no navigation, the new form is untouched.
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(routeName()).toBe('add')
+    expect(toastMessages()).not.toContain('Saved')
+    expect(status()).toContain('Saving')
+
+    answers[1]({ status: 201, data: saved({ grams: 100, foodName: 'Yogurt' }) })
+    await flushPromises()
+    expect(routeName()).toBe('day')
+    expect(toastMessages()).toContain('Saved')
+  })
+
+  it('does not toast or navigate when a save ends after the screen was left', async () => {
+    const answers = createHangs()
+    await openAmountPanel()
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await historyBack()
+    expect(routeName()).toBe('today')
+
+    answers[0]({ status: 201, data: saved() })
     await flushPromises()
     expect(routeName()).toBe('today')
+    expect(toastMessages()).not.toContain('Saved')
+  })
+
+  it('does not toast or navigate when a save ends while the next screen is still loading', async () => {
+    // The food editor is loaded on demand, so after a confirmed leave the add screen is still up
+    // for a moment. A save that answers in that gap must not toast or navigate.
+    const answers = createHangs()
+    await openAmountPanel(FOOD, { foodRoute: 'slow' })
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    await wrapper.find('a[href="/food/12"]').trigger('click')
+    await flushPromises()
+    expect(routeName()).toBe('add')
+
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(routeName()).toBe('add')
+    expect(toastMessages()).not.toContain('Saved')
+
+    releaseFood?.()
+    await flushPromises()
+    expect(routeName()).toBe('food')
+  })
+
+  it('does nothing when Save is pressed while the accepted leave is still loading', async () => {
+    // The round-3 reproduction: after a confirmed leave the screen stays up until the next screen
+    // is loaded. Save and the amount must not work there, or the save would cancel the leave.
+    const answers = createHangs()
+    await openAmountPanel(FOOD, { foodRoute: 'slow' })
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    await wrapper.find('a[href="/food/12"]').trigger('click')
+    await flushPromises()
+    expect(routeName()).toBe('add')
+
+    expect(wrapper.find('[data-test="amount-save"]').element.hasAttribute('disabled')).toBe(true)
+    expect(wrapper.find('[data-test="amount-grams"]').element.hasAttribute('disabled')).toBe(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(creates).toHaveLength(1)
+
+    // The abandoned request answers: still no toast and no navigation of its own.
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(routeName()).toBe('add')
+    expect(toastMessages()).not.toContain('Saved')
+
+    releaseFood?.()
+    await flushPromises()
+    expect(routeName()).toBe('food')
+  })
+
+  it('lets the form save again when the leave is cancelled', async () => {
+    // The food screen fails to load, so the add screen stays; the form must still be usable.
+    const answers = createHangs()
+    await openAmountPanel(FOOD, { foodRoute: 'broken' })
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    await wrapper.find('a[href="/food/12"]').trigger('click')
+    await flushPromises()
+    expect(routeName()).toBe('add')
+    expect(wrapper.find('[data-test="amount-grams"]').exists()).toBe(true)
+
+    // The abandoned attempt's answer changes nothing, and Save starts a new one with the same id.
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(routeName()).toBe('add')
+    expect(toastMessages()).not.toContain('Saved')
+
+    await wrapper.find('[data-test="amount-save"]').trigger('click')
+    await flushPromises()
+    expect(creates).toHaveLength(2)
+    expect(creates[1].id).toBe(creates[0].id)
+    expect(status()).toContain('Saving')
+
+    answers[1]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(routeName()).toBe('day')
+  })
+
+  it('shows "Enter a number of grams." when Retry is pressed with an empty amount', async () => {
+    createAnswers(unreachable, created)
+    await openAmountPanel()
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    expect(status()).toContain('Not sure it saved')
+
+    await wrapper.find('[data-test="amount-grams"]').setValue('')
+    await retry()
+    expect(creates).toHaveLength(1)
+    expect(wrapper.text()).toContain('Enter a number of grams.')
   })
 })

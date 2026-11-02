@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import SearchBox from '@/components/SearchBox.vue'
 import FoodResultList from '@/components/FoodResultList.vue'
@@ -14,6 +14,7 @@ import { useToasts } from '@/composables/useToasts'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { isValidDate, todayLocal, dateLabel } from '@/lib/date'
 import { draftToInput, emptyDraft, errorsUnder, type FoodDraft } from '@/lib/foodDraft'
+import { leaveWarning } from '@/lib/leaveWarning'
 import { parseNumber } from '@/lib/nutrition'
 
 const route = useRoute()
@@ -34,10 +35,35 @@ const selected = shallowRef<FoodSearchItem | null>(null)
 const amount = ref<AmountValue>({ gramsText: '', fraction: null })
 const draft = ref<FoodDraft>(emptyDraft())
 const clientErrors = ref<Record<string, string[]>>({})
+/** Shown when Save or Retry is pressed with an empty or invalid amount. */
+const amountError = ref<string | null>(null)
+
+// The message belongs to the amount it was reported for, so a new amount clears it.
+watch(amount, () => {
+  amountError.value = null
+})
 
 // One save (one entry id) per form: picking a food or opening the create form starts a new one.
 const saver = shallowRef(useSave())
-const busy = computed(() => saver.value.state.value === 'saving')
+/**
+ * True once this screen has accepted a leave and the next screen is still loading. The form stays
+ * up until that screen arrives, but its save path is stopped: Save, Retry and the amount do nothing
+ * while the user is on the way out.
+ */
+const leaving = ref(false)
+/** The path of the leave this screen accepted, so only that navigation can give the form back. */
+let leaveTarget: string | null = null
+const busy = computed(() => leaving.value || saver.value.state.value === 'saving')
+
+/**
+ * Ends the current form: its running request is stopped and a later answer is ignored, so
+ * nothing from it can toast, navigate or change the form that replaces it.
+ */
+function startForm(): void {
+  saver.value.discard()
+  saver.value = useSave()
+}
+
 /** The new-food form is blocked by its manufacturer picker (creating, or unresolved text). */
 const formBlocked = ref(false)
 /**
@@ -81,41 +107,82 @@ const createText = computed(() => {
   return text && !loading.value && resultsQuery.value === query.value && results.value.length === 0 ? text : null
 })
 
-const amountErrors = computed(() => saver.value.error.value?.fieldErrors ?? {})
+const amountErrors = computed(() => {
+  const server = saver.value.error.value?.fieldErrors ?? {}
+  return amountError.value ? { ...server, grams: [amountError.value] } : server
+})
 const formErrors = computed(() => {
   const server = saver.value.error.value?.fieldErrors ?? {}
   return { ...errorsUnder(server, 'newFood.'), grams: server.grams ?? [], portionFraction: server.portionFraction ?? [], ...clientErrors.value }
 })
 
 function select(item: FoodSearchItem): void {
+  startForm()
   selected.value = item
   amount.value = { gramsText: '', fraction: null }
-  saver.value = useSave()
   mode.value = 'amount'
 }
 
 function openCreate(text: string): void {
+  startForm()
   draft.value = emptyDraft(text)
   clientErrors.value = {}
   sentFood.value = null
-  saver.value = useSave()
   mode.value = 'create'
 }
 
-const UNCERTAIN_LEAVE = 'Not sure the last save went through. Leave this form anyway? Check the day screen before logging it again.'
-
 function backToSearch(): void {
   // Leaving drops this form and its entry id; a later save of the same food would get a new id.
-  if (saver.value.state.value === 'uncertain' && !window.confirm(UNCERTAIN_LEAVE)) {
+  const question = leaveWarning(saver.value.state.value)
+  if (question !== null && !window.confirm(question)) {
     return
   }
+  // The user chose to leave, so the attempt stops here instead of acting on the search screen.
+  saver.value.discard()
   mode.value = 'search'
   selected.value = null
   void Promise.resolve().then(() => searchBox.value?.focus())
 }
 
-// The same question for browser or system Back and any other way of leaving the screen.
-onBeforeRouteLeave(() => saver.value.state.value !== 'uncertain' || window.confirm(UNCERTAIN_LEAVE))
+// The same question for browser or system Back, the "Edit food" link and any other way out.
+onBeforeRouteLeave((to) => {
+  const question = leaveWarning(saver.value.state.value)
+  if (question !== null && !window.confirm(question)) {
+    return false
+  }
+  // Confirmed: the form stops acting here, before the next screen loads, so a save that answers
+  // while the next screen is still loading cannot toast, navigate or touch it. The request is only
+  // suspended, so a leave that is cancelled leaves the form able to save again.
+  leaving.value = true
+  leaveTarget = to.fullPath
+  saver.value.suspend()
+  return true
+})
+
+// A leave that fails (a screen that cannot be loaded) leaves this screen in place: the form must
+// still save. Only the leave this screen accepted counts, so another navigation's failure cannot
+// start a save of a form that is on its way out.
+function leaveFailed(): void {
+  leaving.value = false
+  leaveTarget = null
+}
+const stopAfterEach = router.afterEach((to, _from, failure) => {
+  if (failure && leaveTarget !== null && to.fullPath === leaveTarget) {
+    leaveFailed()
+  }
+})
+const stopOnError = router.onError((_error, to) => {
+  if (leaveTarget !== null && to.fullPath === leaveTarget) {
+    leaveFailed()
+  }
+})
+
+// The screen is gone: a save that ends later must not toast, navigate or touch anything.
+onBeforeUnmount(() => {
+  stopAfterEach()
+  stopOnError()
+  saver.value.discard()
+})
 
 async function toggleFavorite(item: FoodSearchItem): Promise<void> {
   try {
@@ -133,6 +200,7 @@ function finish(): void {
 
 async function saveAmount(): Promise<void> {
   const food = selected.value
+  // busy also covers a leave the user has accepted: Save and Retry do nothing on the way out.
   if (!food || busy.value) {
     return
   }
@@ -140,8 +208,10 @@ async function saveAmount(): Promise<void> {
   const grams = fraction == null ? parseNumber(amount.value.gramsText) : null
   // The same checks as the disabled Save button, so Retry cannot send a bad amount.
   if (fraction == null && (grams == null || !Number.isFinite(grams) || grams <= 0)) {
+    amountError.value = 'Enter a number of grams.'
     return
   }
+  amountError.value = null
   const entry = await saver.value.saveEntry({
     date: date.value,
     foodId: food.id,
@@ -155,6 +225,7 @@ async function saveAmount(): Promise<void> {
 }
 
 async function saveNewFood(): Promise<void> {
+  // busy also covers a leave the user has accepted: Save and Retry do nothing on the way out.
   if (busy.value) {
     return
   }

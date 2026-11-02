@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import AmountPanel, { type AmountValue, type AmountFood } from '@/components/AmountPanel.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError, deleteEntry, getDay, getFood, updateEntry } from '@/api/client'
@@ -9,6 +9,7 @@ import { useSave } from '@/composables/useSave'
 import { useToasts } from '@/composables/useToasts'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { isValidDate } from '@/lib/date'
+import { leaveWarning } from '@/lib/leaveWarning'
 import { formatAmount, parseNumber, scaleTotals } from '@/lib/nutrition'
 import { goBack } from '@/lib/navigation'
 
@@ -34,6 +35,56 @@ const panelErrors = computed(() => {
 })
 
 const saver = useSave()
+
+/** True once this screen is being left: an answer that arrives later must not toast or navigate. */
+const leaving = ref(false)
+/** True once this screen is gone. */
+let gone = false
+/** True while this screen should stay silent: it is being left, or it is gone. */
+const away = (): boolean => leaving.value || gone
+/** True while the form must not save or change: a save runs, or this screen is being left. */
+const busy = computed(() => leaving.value || saver.state.value === 'saving')
+/** The path of the leave this screen accepted, so only that navigation can give the form back. */
+let leaveTarget: string | null = null
+
+// Leaving drops the form and its entry id, and an answer that arrives later must not act.
+onBeforeRouteLeave((to) => {
+  const question = leaveWarning(saver.state.value)
+  if (question !== null && !window.confirm(question)) {
+    return false
+  }
+  // Confirmed: the update and any delete stop acting here, before the next screen loads, so an
+  // answer that arrives while it is still loading cannot toast or navigate.
+  leaving.value = true
+  leaveTarget = to.fullPath
+  saver.suspend()
+  return true
+})
+
+// A leave that is cancelled, or a screen that fails to load, leaves the editor in place: it must
+// still save and still report a delete. Only the leave this editor accepted counts, so another
+// navigation's failure cannot start a save of a form that is on its way out.
+function leaveFailed(): void {
+  leaving.value = false
+  leaveTarget = null
+}
+const stopAfterEach = router.afterEach((to, _from, failure) => {
+  if (failure && leaveTarget !== null && to.fullPath === leaveTarget) {
+    leaveFailed()
+  }
+})
+const stopOnError = router.onError((_error, to) => {
+  if (leaveTarget !== null && to.fullPath === leaveTarget) {
+    leaveFailed()
+  }
+})
+
+onBeforeUnmount(() => {
+  stopAfterEach()
+  stopOnError()
+  gone = true
+  saver.discard()
+})
 
 const dirty = computed(() => entry.value !== null && (amountChanged.value || date.value !== entry.value.date))
 useUnsavedChanges(dirty)
@@ -112,7 +163,8 @@ async function load(): Promise<void> {
 
 async function save(): Promise<void> {
   const current = entry.value
-  if (!current || saver.state.value === 'saving') {
+  // Nothing is sent while a save runs or the screen is on its way out.
+  if (!current || busy.value || away()) {
     return
   }
   dateError.value = isValidDate(date.value) ? null : 'Pick a date.'
@@ -145,18 +197,24 @@ async function save(): Promise<void> {
 
 async function remove(): Promise<void> {
   const current = entry.value
-  if (!current) {
+  // Nothing is sent while the screen is on its way out.
+  if (!current || away()) {
     return
   }
   deleting.value = true
   try {
     await deleteEntry(current.id)
+    if (away()) {
+      return
+    }
     amountChanged.value = false
     date.value = current.date
     show(`Deleted ${current.foodName}`)
     goBack(router)
   } catch (e) {
-    show(e instanceof ApiError ? `Not deleted: ${e.message}` : 'Not deleted')
+    if (!away()) {
+      show(e instanceof ApiError ? `Not deleted: ${e.message}` : 'Not deleted')
+    }
   } finally {
     deleting.value = false
   }
@@ -183,7 +241,7 @@ onMounted(load)
         :model-value="amount"
         :food="panelFood"
         :preview-for="previewFor"
-        :busy="saver.state.value === 'saving'"
+        :busy="busy"
         :errors="panelErrors"
         :autofocus="false"
         @update:model-value="onAmount"
@@ -191,7 +249,7 @@ onMounted(load)
       >
         <div class="field">
           <label for="entry-date">Date</label>
-          <input id="entry-date" v-model="date" class="input" type="date" data-test="entry-date" />
+          <input id="entry-date" v-model="date" class="input" type="date" :disabled="busy" data-test="entry-date" />
           <span v-if="dateError" class="field-error">{{ dateError }}</span>
           <span v-for="m in saver.error.value?.fieldErrors.date ?? []" :key="m" class="field-error">{{ m }}</span>
         </div>
@@ -200,7 +258,7 @@ onMounted(load)
 
       <div class="row actions">
         <RouterLink class="btn" :to="{ name: 'food', params: { id: entry.foodId } }">Edit food</RouterLink>
-        <button type="button" class="btn btn-danger" :disabled="deleting" data-test="entry-delete" @click="remove">Delete entry</button>
+        <button type="button" class="btn btn-danger" :disabled="deleting || busy" data-test="entry-delete" @click="remove">Delete entry</button>
       </div>
     </template>
   </main>

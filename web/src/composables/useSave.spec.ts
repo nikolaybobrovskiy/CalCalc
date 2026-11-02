@@ -153,4 +153,102 @@ describe('useSave', () => {
     expect(save.state.value).toBe('failed')
     expect(save.fieldErrors()).toEqual({ grams: ['Must be more than 0 and at most 5000 g.'] })
   })
+
+  it('stops a running save when the form is gone', async () => {
+    const create = vi.fn((_body: EntryCreate, signal: AbortSignal) => new Promise<ApiResponse<EntryView>>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new ApiError('aborted', 'The request was cancelled.')))
+    }))
+    const save = useSave({ create, newId: () => ID })
+
+    const done = save.saveEntry(form)
+    expect(save.state.value).toBe('saving')
+    save.discard()
+
+    expect(await done).toBeNull()
+    // The form is retired: nothing is left to show or ask about.
+    expect(save.state.value).toBe('idle')
+    // A discarded form does not send anything again.
+    expect(await save.retry()).toBeNull()
+    expect(create).toHaveBeenCalledOnce()
+  })
+
+  it('drops an answer that arrives after the form is gone', async () => {
+    let answer: (response: ApiResponse<EntryView>) => void = () => {}
+    const create = vi.fn(() => new Promise<ApiResponse<EntryView>>((resolve) => {
+      answer = resolve
+    }))
+    const save = useSave({ create, newId: () => ID })
+
+    const done = save.saveEntry(form)
+    save.discard()
+    answer({ status: 201, data: view() })
+
+    expect(await done).toBeNull()
+    expect(save.state.value).toBe('idle')
+  })
+
+  it('ignores the answer of a suspended attempt but lets the form save again', async () => {
+    // Leaving a screen suspends its form. If the leave is cancelled the form is still there, so it
+    // must save again — and the abandoned attempt must still change nothing.
+    const answers: ((response: ApiResponse<EntryView>) => void)[] = []
+    const create = vi.fn(() => new Promise<ApiResponse<EntryView>>((resolve) => {
+      answers.push(resolve)
+    }))
+    const save = useSave({ create, newId: () => ID })
+
+    const first = save.saveEntry(form)
+    save.suspend()
+    expect(save.state.value).toBe('idle')
+
+    const second = save.saveEntry(form)
+    expect(save.state.value).toBe('saving')
+
+    answers[0]({ status: 201, data: view() })
+    expect(await first).toBeNull()
+    expect(save.state.value).toBe('saving')
+
+    answers[1]({ status: 201, data: view({ grams: 200 }) })
+    expect((await second)?.grams).toBe(200)
+    expect(save.state.value).toBe('saved')
+  })
+
+  it('starts no follow-up PUT when the answer arrives after the form is gone', async () => {
+    // A 200 means an earlier attempt saved 180 g; the form asked for 200 g, so a PUT would follow.
+    let answer: (response: ApiResponse<EntryView>) => void = () => {}
+    const create = vi.fn(() => new Promise<ApiResponse<EntryView>>((resolve) => {
+      answer = resolve
+    }))
+    const update = vi.fn(async () => view({ grams: 200 }))
+    const save = useSave({ create, update, newId: () => ID })
+
+    const done = save.saveEntry({ ...form, grams: 200 })
+    save.discard()
+    answer({ status: 200, data: view() })
+
+    expect(await done).toBeNull()
+    expect(update).not.toHaveBeenCalled()
+    expect(save.entryExists.value).toBe(false)
+    expect(save.state.value).toBe('idle')
+  })
+
+  it('starts no follow-up PUT when the form is suspended as the answer arrives', async () => {
+    // The 200 says the entry exists with other values, so a PUT would follow. The leave is decided
+    // right after the answer arrives; the whole save belongs to the attempt that began it, so the
+    // PUT must not be sent for a form that is on its way out.
+    vi.useRealTimers()
+    let answer: (response: ApiResponse<EntryView>) => void = () => {}
+    const create = vi.fn(() => new Promise<ApiResponse<EntryView>>((resolve) => {
+      answer = resolve
+    }))
+    const update = vi.fn(async () => view({ grams: 200 }))
+    const save = useSave({ create, update, newId: () => ID })
+
+    const done = save.saveEntry({ ...form, grams: 200 })
+    answer({ status: 200, data: view() })
+    queueMicrotask(() => save.suspend())
+
+    expect(await done).toBeNull()
+    expect(update).not.toHaveBeenCalled()
+    expect(save.state.value).toBe('idle')
+  })
 })
