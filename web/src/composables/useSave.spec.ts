@@ -8,7 +8,7 @@ const ID = '6f1c1d6e-3b0a-4f53-9a57-2f0f6c3f1a10'
 function view(overrides: Partial<EntryView> = {}): EntryView {
   return {
     id: ID, date: '2026-11-01', foodId: 7, foodName: 'Buckwheat, boiled', manufacturerName: null,
-    grams: 180, portionFraction: null, kcal: 198, protein: 7.6, fat: 2, carbs: 38.3,
+    grams: 180, portionFraction: null, kcal: 198, protein: 7.6, fat: 2, carbs: 38.3, kcalPerPortion: null, proteinPerPortion: null, fatPerPortion: null, carbsPerPortion: null, kcalPer100g: null, proteinPer100g: null, fatPer100g: null, carbsPer100g: null,
     ...overrides,
   }
 }

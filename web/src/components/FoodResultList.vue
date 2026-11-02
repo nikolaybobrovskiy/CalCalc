@@ -6,9 +6,13 @@ defineProps<{ items: FoodSearchItem[]; createText?: string | null }>()
 const emit = defineEmits<{ select: [item: FoodSearchItem]; toggleFavorite: [item: FoodSearchItem]; create: [text: string] }>()
 
 function basisLabel(item: FoodSearchItem): string {
-  return item.basis === 'Per100g'
-    ? `${formatAmount(item.kcal)} kcal / 100 g`
-    : `${formatAmount(item.kcal)} kcal / portion ${formatAmount(item.standardPortionGrams ?? 0)} g`
+  if (item.basis === 'Per100g') {
+    return `${formatAmount(item.kcal)} kcal / 100 g`
+  }
+  // A per-portion food without a weight is shown per portion only.
+  return item.standardPortionGrams == null
+    ? `${formatAmount(item.kcal)} kcal / 1 portion`
+    : `${formatAmount(item.kcal)} kcal / portion ${formatAmount(item.standardPortionGrams)} g`
 }
 </script>
 

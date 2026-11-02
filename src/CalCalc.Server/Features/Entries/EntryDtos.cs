@@ -62,18 +62,30 @@ public sealed record EntryUpdate(DateOnly? Date, decimal? Grams, decimal? Portio
     }
 }
 
+/// <summary>
+/// A logged entry. <c>Grams</c> is null for a portion-only food (no weight known); the amount
+/// is then the <c>PortionFraction</c> alone.
+/// </summary>
 public sealed record EntryView(
     Guid Id,
     DateOnly Date,
     int FoodId,
     string FoodName,
     string? ManufacturerName,
-    decimal Grams,
+    decimal? Grams,
     decimal? PortionFraction,
     decimal Kcal,
     decimal Protein,
     decimal Fat,
-    decimal Carbs)
+    decimal Carbs,
+    decimal? KcalPerPortion,
+    decimal? ProteinPerPortion,
+    decimal? FatPerPortion,
+    decimal? CarbsPerPortion,
+    decimal? KcalPer100g,
+    decimal? ProteinPer100g,
+    decimal? FatPer100g,
+    decimal? CarbsPer100g)
 {
     public static EntryView From(Entry entry)
     {
@@ -89,7 +101,15 @@ public sealed record EntryView(
             entry.Kcal,
             entry.Protein,
             entry.Fat,
-            entry.Carbs);
+            entry.Carbs,
+            entry.KcalPerPortion,
+            entry.ProteinPerPortion,
+            entry.FatPerPortion,
+            entry.CarbsPerPortion,
+            entry.KcalPer100g,
+            entry.ProteinPer100g,
+            entry.FatPer100g,
+            entry.CarbsPer100g);
     }
 }
 

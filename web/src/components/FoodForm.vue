@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import ManufacturerPicker from './ManufacturerPicker.vue'
 import type { FoodDraft } from '@/lib/foodDraft'
 import type { NutritionBasis } from '@/api/types'
+import { formatAmount, formatFraction, parseNumber, portionLabel } from '@/lib/nutrition'
 
 const draft = defineModel<FoodDraft>({ required: true })
 const props = withDefaults(defineProps<{
@@ -41,7 +42,70 @@ function err(key: string): string[] {
 
 function setBasis(basis: NutritionBasis): void {
   draft.value.basis = basis
+  // Focus moves to the Kcal field, so the values can be typed straight after picking the basis.
+  void nextTick(() => document.getElementById('food-kcal')?.focus())
 }
+
+/** Whether the standard portion checkbox shows: the food has a weight, or is given per portion. */
+const canUseStandardPortion = computed(() => {
+  const weight = parseNumber(draft.value.standardPortionGrams)
+  return draft.value.basis === 'PerPortion' || (weight != null && Number.isFinite(weight) && weight > 0)
+})
+/** A per-portion food with no weight: its amount is only ever a fraction, never grams. */
+const portionOnly = computed(() => draft.value.basis === 'PerPortion')
+
+const FRACTIONS = [
+  { value: 0.5, label: '½' },
+  { value: 1, label: '1' },
+  { value: 1.5, label: '1½' },
+] as const
+
+/** Typed fraction: a number, or null while the field is empty or not a number (the server then reports the amount). */
+const fractionText = ref(draft.value.amountFraction == null ? '' : formatFraction(draft.value.amountFraction))
+watch(() => draft.value.amountFraction, (value) => {
+  // Half-typed text such as "0." has no number yet; it stays as typed.
+  const typed = parseNumber(fractionText.value)
+  if (value == null ? typed != null && !Number.isNaN(typed) : typed !== value) {
+    fractionText.value = value == null ? '' : formatFraction(value)
+  }
+})
+
+function onFractionInput(text: string): void {
+  fractionText.value = text
+  const value = parseNumber(text)
+  draft.value.amountFraction = value != null && Number.isFinite(value) ? value : null
+}
+
+function chooseFraction(value: number): void {
+  draft.value.amountFraction = value
+}
+
+// The checkbox is only offered while the food has a weight or is per portion; when that stops being
+// true (the weight is cleared, or the basis goes back to per 100 g), a ticked box is cleared too.
+watch(canUseStandardPortion, (usable) => {
+  if (!usable) {
+    draft.value.standardPortion = false
+  }
+})
+
+function onStandardPortionChange(checked: boolean): void {
+  draft.value.standardPortion = checked
+  if (checked) {
+    draft.value.amountFraction = 1
+  }
+}
+
+/** The portion weight as a number, when the food has one (used to show one standard portion in grams). */
+const portionGramsValue = computed<number | null>(() => {
+  const value = parseNumber(draft.value.standardPortionGrams)
+  return value != null && Number.isFinite(value) && value > 0 ? value : null
+})
+
+/** Text shown for the amount when a portion amount: one portion, or a fraction of it. */
+const portionText = computed(() => {
+  const f = draft.value.standardPortion ? 1 : draft.value.amountFraction
+  return f == null ? '' : portionLabel(f)
+})
 
 function addPortion(): void {
   draft.value.portions.push({ id: null, name: '', gramsText: '' })
@@ -124,7 +188,7 @@ const NUTRIENTS = [
       </div>
 
       <div class="field">
-        <label for="food-portion">Standard portion, g{{ draft.basis === 'PerPortion' ? '' : ' (optional)' }}</label>
+        <label for="food-portion">Standard portion, g (optional)</label>
         <input id="food-portion" v-model="draft.standardPortionGrams" class="input" :class="{ invalid: err('standardPortionGrams').length }" type="text" inputmode="decimal" autocomplete="off" data-test="food-portion" />
         <span v-for="m in err('standardPortionGrams')" :key="m" class="field-error">{{ m }}</span>
       </div>
@@ -149,9 +213,65 @@ const NUTRIENTS = [
     </fieldset>
 
     <div v-if="mode === 'log'" class="field amount">
-      <label for="food-amount">Amount eaten, g</label>
-      <input id="food-amount" v-model="draft.amountGrams" class="input" :class="{ invalid: err('grams').length }" type="text" inputmode="decimal" autocomplete="off" :disabled="busy" data-test="food-amount" />
-      <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
+      <label v-if="canUseStandardPortion" class="checkbox">
+        <input
+          type="checkbox"
+          data-test="standard-portion"
+          :checked="draft.standardPortion"
+          :disabled="busy"
+          @change="onStandardPortionChange(($event.target as HTMLInputElement).checked)"
+        />
+        Standard portion
+      </label>
+
+      <template v-if="portionOnly">
+        <span class="label">Amount eaten, portions</span>
+        <div class="row">
+          <button
+            v-for="f in FRACTIONS"
+            :key="f.value"
+            type="button"
+            class="btn"
+            :class="{ active: (draft.standardPortion ? 1 : draft.amountFraction) === f.value }"
+            :data-test="`food-fraction-${f.value}`"
+            :disabled="busy || draft.standardPortion"
+            @click="chooseFraction(f.value)"
+          >
+            {{ f.label }}
+          </button>
+        </div>
+        <input
+          id="food-amount"
+          :value="draft.standardPortion ? '1' : fractionText"
+          class="input"
+          :class="{ invalid: err('portionFraction').length }"
+          type="text"
+          inputmode="decimal"
+          autocomplete="off"
+          :disabled="busy || draft.standardPortion"
+          data-test="food-amount"
+          @input="onFractionInput(($event.target as HTMLInputElement).value)"
+        />
+        <span class="muted small">{{ portionText }}</span>
+        <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
+      </template>
+
+      <template v-else>
+        <label for="food-amount">Amount eaten, g</label>
+        <input
+          id="food-amount"
+          :value="draft.standardPortion ? formatAmount(portionGramsValue ?? 0) : draft.amountGrams"
+          class="input"
+          :class="{ invalid: err('grams').length }"
+          type="text"
+          inputmode="decimal"
+          autocomplete="off"
+          :disabled="busy || draft.standardPortion"
+          data-test="food-amount"
+          @input="draft.amountGrams = ($event.target as HTMLInputElement).value"
+        />
+        <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
+      </template>
     </div>
 
     <slot />

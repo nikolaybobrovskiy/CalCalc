@@ -20,8 +20,12 @@ export interface FoodDraft {
   isFavorite: boolean
   source: FoodSource
   portions: PortionDraft[]
-  /** Log mode only: grams eaten. */
+  /** Log mode only: grams eaten (a per-100 g food, or a per-portion food with a weight, typed as grams). */
   amountGrams: string
+  /** Log mode only: the amount as a fraction of the portion, for a per-portion food with no weight. Default 1. */
+  amountFraction: number | null
+  /** Log mode only: "Standard portion" checkbox; the amount is then one standard portion and not editable. */
+  standardPortion: boolean
 }
 
 export function emptyDraft(name = ''): FoodDraft {
@@ -38,6 +42,8 @@ export function emptyDraft(name = ''): FoodDraft {
     source: 'Manual',
     portions: [],
     amountGrams: '',
+    amountFraction: 1,
+    standardPortion: false,
   }
 }
 
@@ -59,6 +65,8 @@ export function draftFromFood(food: FoodView, manufacturer: ManufacturerView | n
     source: food.source,
     portions: food.portions.map((p) => ({ id: p.id, name: p.name ?? '', gramsText: text(p.grams) })),
     amountGrams: '',
+    amountFraction: 1,
+    standardPortion: false,
   }
 }
 
@@ -95,6 +103,40 @@ export function draftToInput(draft: FoodDraft): { input: FoodInput; errors: Reco
     })),
   }
   return { input, errors }
+}
+
+/**
+ * Whether the create-and-log amount is a fraction of one portion: every per-portion food, with
+ * or without a weight. A ticked "Standard portion" box on a per-100 g food with a weight sends
+ * that weight in grams instead (see amountGramsFor).
+ */
+export function isPortionAmount(draft: FoodDraft): boolean {
+  return draft.basis === 'PerPortion'
+}
+
+/**
+ * The fraction sent for a portion amount: 1 when "Standard portion" is ticked, otherwise as
+ * entered. Null when the amount is typed in grams, or when the fraction is blank or not positive
+ * (the caller then reports it; a blank fraction is never turned into 1).
+ */
+export function portionAmount(draft: FoodDraft): number | null {
+  if (!isPortionAmount(draft)) {
+    return null
+  }
+  const fraction = draft.standardPortion ? 1 : draft.amountFraction
+  return fraction != null && Number.isFinite(fraction) && fraction > 0 ? fraction : null
+}
+
+/**
+ * The grams sent for a grams amount: the portion weight when "Standard portion" is ticked on a
+ * food with a weight (one standard portion), otherwise the typed amount.
+ */
+export function amountGramsFor(draft: FoodDraft): number | null {
+  if (draft.standardPortion) {
+    const weight = parseNumber(draft.standardPortionGrams)
+    return weight != null && Number.isFinite(weight) && weight > 0 ? weight : null
+  }
+  return parseNumber(draft.amountGrams)
 }
 
 /** Keeps the errors under `prefix` (for example `newFood.`) with the prefix removed. */

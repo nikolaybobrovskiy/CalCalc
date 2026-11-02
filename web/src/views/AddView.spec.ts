@@ -32,7 +32,7 @@ const DATE = '2026-10-28'
 function saved(overrides: Partial<EntryView> = {}): EntryView {
   return {
     id: 'x', date: DATE, foodId: 12, foodName: 'Syrniki with raisins', manufacturerName: null,
-    grams: 150, portionFraction: null, kcal: 330, protein: 22.5, fat: 15, carbs: 27,
+    grams: 150, portionFraction: null, kcal: 330, protein: 22.5, fat: 15, carbs: 27, kcalPerPortion: null, proteinPerPortion: null, fatPerPortion: null, carbsPerPortion: null, kcalPer100g: null, proteinPer100g: null, fatPer100g: null, carbsPer100g: null,
     ...overrides,
   }
 }

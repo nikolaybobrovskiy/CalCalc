@@ -38,14 +38,12 @@ public sealed class CalCalcDbContextTests(TestAppFactory factory) : IClassFixtur
         Assert.True(food.UpdatedAt >= food.CreatedAt);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("0")]
-    public async Task PerPortionFoodNeedsPositivePortionWeight(string? portionGrams)
+    [Fact]
+    public async Task PerPortionFoodWithoutPortionWeightIsStored()
     {
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
-        db.Foods.Add(new Food
+        var food = new Food
         {
             Name = "Grow Food bowl " + Guid.NewGuid().ToString("N"),
             Basis = NutritionBasis.PerPortion,
@@ -53,10 +51,13 @@ public sealed class CalCalcDbContextTests(TestAppFactory factory) : IClassFixtur
             Protein = 30m,
             Fat = 15m,
             Carbs = 45m,
-            StandardPortionGrams = portionGrams is null ? null : decimal.Parse(portionGrams, System.Globalization.CultureInfo.InvariantCulture),
-        });
+            StandardPortionGrams = null,
+        };
+        db.Foods.Add(food);
 
-        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        await db.SaveChangesAsync();
+
+        Assert.Null((await db.Foods.AsNoTracking().SingleAsync(f => f.Id == food.Id)).StandardPortionGrams);
     }
 
     [Fact]

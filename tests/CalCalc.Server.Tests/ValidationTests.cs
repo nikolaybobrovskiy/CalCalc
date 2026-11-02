@@ -163,7 +163,7 @@ public sealed class ValidationTests(TestAppFactory factory) : IClassFixture<Test
     public Task StandardPortionOverLimitIsRejected() => AssertFoodRejectedAsync("standardPortionGrams", b => b["standardPortionGrams"] = 5000.1m);
 
     [Fact]
-    public Task PerPortionWithoutStandardPortionIsRejected() => AssertFoodRejectedAsync("standardPortionGrams", b => b["basis"] = "PerPortion");
+    public Task PerPortionWithoutStandardPortionIsAccepted() => AssertFoodAcceptedAsync(b => b["basis"] = "PerPortion");
 
     [Fact]
     public Task NameAtLimitIsAccepted() => AssertFoodAcceptedAsync(b => b["name"] = new string('a', 191) + Api.Token());

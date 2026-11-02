@@ -84,12 +84,23 @@ export interface EntryView {
   foodId: number
   foodName: string
   manufacturerName: string | null
-  grams: number
+  /** Null for a portion-only food (no weight known); the amount is then `portionFraction` portions. */
+  grams: number | null
   portionFraction: number | null
   kcal: number
   protein: number
   fat: number
   carbs: number
+  /** One portion's values as stored with a portion-only entry; null for other entries. */
+  kcalPerPortion: number | null
+  proteinPerPortion: number | null
+  fatPerPortion: number | null
+  carbsPerPortion: number | null
+  /** The per-100 g values stored with the entry (the snapshot its totals came from); null for a portion-only entry. */
+  kcalPer100g: number | null
+  proteinPer100g: number | null
+  fatPer100g: number | null
+  carbsPer100g: number | null
 }
 
 export interface DayView {

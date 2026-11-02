@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 
 const model = defineModel<string>({ required: true })
 const props = defineProps<{ autofocus?: boolean; placeholder?: string; disabled?: boolean }>()
+const emit = defineEmits<{ enter: [] }>()
 
 const input = ref<HTMLInputElement | null>(null)
 
@@ -37,6 +38,7 @@ defineExpose({ focus })
       aria-label="Search foods"
       :disabled="disabled"
       data-test="search-input"
+      @keydown.enter="emit('enter')"
     />
     <button v-if="model && !disabled" type="button" class="btn btn-icon clear" aria-label="Clear search" @click="clear">✕</button>
     <!-- Camera icon goes here in stage 2. -->

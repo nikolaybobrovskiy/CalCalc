@@ -93,18 +93,16 @@ public sealed record FoodInput(
         valuesValid &= InputRules.NutritionValue(errors, prefix + "carbs", Carbs);
 
         var portionValid = true;
+        // A per-portion food may have no weight: its nutrition for one portion is enough.
         if (StandardPortionGrams is { } portionGrams)
         {
             portionValid = InputRules.Grams(errors, prefix + "standardPortionGrams", portionGrams);
         }
-        else if (Basis == NutritionBasis.PerPortion)
-        {
-            errors.Add(prefix + "standardPortionGrams", "Required when values are per portion.");
-            portionValid = false;
-        }
 
-        // The kcal and protein + fat + carbs limits apply to the per-100 g equivalent.
-        if (valuesValid && portionValid && Basis is { } basis && Enum.IsDefined(basis))
+        // The kcal and protein + fat + carbs limits apply to the per-100 g equivalent. A
+        // per-portion food without a weight has no per-100 g equivalent, so they are not checked.
+        if (valuesValid && portionValid && Basis is { } basis && Enum.IsDefined(basis)
+            && (basis == NutritionBasis.Per100g || StandardPortionGrams is not null))
         {
             CheckPer100gLimits(errors, prefix, basis);
         }

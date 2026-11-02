@@ -15,7 +15,7 @@ import { useSave } from '@/composables/useSave'
 import { useToasts } from '@/composables/useToasts'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { isValidDate, todayLocal, dateLabel } from '@/lib/date'
-import { draftToInput, emptyDraft, errorsUnder, type FoodDraft } from '@/lib/foodDraft'
+import { amountGramsFor, draftToInput, emptyDraft, errorsUnder, isPortionAmount, portionAmount, type FoodDraft } from '@/lib/foodDraft'
 import { leaveWarning } from '@/lib/leaveWarning'
 import { parseNumber } from '@/lib/nutrition'
 
@@ -43,6 +43,17 @@ const amountError = ref<string | null>(null)
 // The message belongs to the amount it was reported for, so a new amount clears it.
 watch(amount, () => {
   amountError.value = null
+})
+
+/** The server's message about the create-and-log amount no longer applies once the amount, basis or weight changed. */
+const staleServerAmount = ref(false)
+
+// The create-and-log amount: a new value clears its message, so a corrected amount no longer shows it.
+watch(() => [draft.value.amountGrams, draft.value.amountFraction, draft.value.standardPortion, draft.value.basis, draft.value.standardPortionGrams], () => {
+  staleServerAmount.value = true
+  if (clientErrors.value.grams || clientErrors.value.portionFraction) {
+    clientErrors.value = { ...clientErrors.value, grams: [], portionFraction: [] }
+  }
 })
 
 // One save (one entry id) per form: picking a food or opening the create form starts a new one.
@@ -79,6 +90,9 @@ const sentFood = shallowRef<FoodInput | null>(null)
 /** The food fields are locked while a save runs and after one ended without an answer. */
 const foodLocked = computed(() => busy.value || sentFood.value !== null)
 watch(() => saver.value.state.value, (state) => {
+  if (state === 'saving') {
+    staleServerAmount.value = false
+  }
   // A 400 on the create request is a definitive answer: the server checks for an existing
   // entry id first, and a rejected request writes nothing, so the food can be corrected
   // again. A 400 on the follow-up PUT is different: the food and entry already exist.
@@ -98,7 +112,7 @@ const lockNotice = computed(() => {
 })
 
 const dirty = computed(() => !retired.value && (
-  (mode.value === 'amount' && amount.value.gramsText.trim() !== '')
+  (mode.value === 'amount' && (amount.value.gramsText.trim() !== '' || amount.value.fraction !== defaultFraction(selected.value)))
   || mode.value === 'create'
   || saver.value.state.value === 'uncertain'
   || saver.value.state.value === 'failed'))
@@ -116,8 +130,13 @@ const amountErrors = computed(() => {
 })
 const formErrors = computed(() => {
   const server = saver.value.error.value?.fieldErrors ?? {}
-  return { ...errorsUnder(server, 'newFood.'), grams: server.grams ?? [], portionFraction: server.portionFraction ?? [], ...clientErrors.value }
+  const amountFromServer = staleServerAmount.value ? { grams: [], portionFraction: [] } : { grams: server.grams ?? [], portionFraction: server.portionFraction ?? [] }
+  return { ...errorsUnder(server, 'newFood.'), ...amountFromServer, ...clientErrors.value }
 })
+
+function defaultFraction(item: FoodSearchItem | null): number | null {
+  return item?.basis === 'PerPortion' ? 1 : null
+}
 
 function select(item: FoodSearchItem): void {
   if (retired.value) {
@@ -125,7 +144,8 @@ function select(item: FoodSearchItem): void {
   }
   startForm()
   selected.value = item
-  amount.value = { gramsText: '', fraction: null }
+  // A per-portion food is logged in portions, and one portion is the default.
+  amount.value = { gramsText: '', fraction: defaultFraction(item) }
   mode.value = 'amount'
 }
 
@@ -138,6 +158,16 @@ function openCreate(text: string): void {
   clientErrors.value = {}
   sentFood.value = null
   mode.value = 'create'
+}
+
+/**
+ * Enter in the search box: when the finished search found nothing and shows "Create '<text>'",
+ * it opens the create form exactly as tapping that row does. With results, Enter does nothing new.
+ */
+function onSearchEnter(): void {
+  if (createText.value) {
+    openCreate(createText.value)
+  }
 }
 
 function backToSearch(): void {
@@ -190,10 +220,16 @@ async function saveAmount(): Promise<void> {
   if (!food || busy.value) {
     return
   }
+  const perPortion = food.basis === 'PerPortion'
   const fraction = amount.value.fraction
-  const grams = fraction == null ? parseNumber(amount.value.gramsText) : null
+  const grams = fraction == null && !perPortion ? parseNumber(amount.value.gramsText) : null
   // The same checks as the disabled Save button, so Retry cannot send a bad amount.
-  if (fraction == null && (grams == null || !Number.isFinite(grams) || grams <= 0)) {
+  if (perPortion) {
+    if (fraction == null || !Number.isFinite(fraction) || fraction <= 0) {
+      amountError.value = 'Enter a number of portions.'
+      return
+    }
+  } else if (fraction == null && (grams == null || !Number.isFinite(grams) || grams <= 0)) {
     amountError.value = 'Enter a number of grams.'
     return
   }
@@ -226,10 +262,16 @@ async function saveNewFood(): Promise<void> {
     Object.assign(errors, built.errors)
     food = built.input
   }
-  const grams = parseNumber(draft.value.amountGrams)
+  // A per-portion food with no weight is logged as a fraction of its portion; otherwise grams (the weight when "Standard portion" is ticked).
+  const fraction = portionAmount(draft.value)
+  const grams = isPortionAmount(draft.value) ? null : amountGramsFor(draft.value)
   // The same checks as the server's amount rule; an empty amount would otherwise mean
   // "unchanged" in the follow-up PUT for an entry that already exists.
-  if (grams == null || !Number.isFinite(grams) || grams <= 0) {
+  if (isPortionAmount(draft.value)) {
+    if (fraction == null) {
+      errors.portionFraction = ['Enter a number of portions.']
+    }
+  } else if (grams == null || !Number.isFinite(grams) || grams <= 0) {
     errors.grams = ['Enter a number of grams.']
   }
   clientErrors.value = errors
@@ -243,7 +285,7 @@ async function saveNewFood(): Promise<void> {
     foodId: null,
     newFood: food,
     grams,
-    portionFraction: null,
+    portionFraction: fraction,
   })
   if (entry) {
     finish()
@@ -270,7 +312,7 @@ function retry(): void {
     <RetiredNotice v-if="retired" />
 
     <template v-if="mode === 'search'">
-      <SearchBox ref="searchBox" v-model="query" autofocus :disabled="retired" />
+      <SearchBox ref="searchBox" v-model="query" autofocus :disabled="retired" @enter="onSearchEnter" />
       <p v-if="searchError" class="error-text">
         {{ searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message }}
         <button type="button" class="btn btn-small" :disabled="retired" @click="refresh">Retry</button>

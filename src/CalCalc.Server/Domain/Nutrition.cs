@@ -15,7 +15,43 @@ public sealed record NutritionValues(decimal Kcal, decimal Protein, decimal Fat,
 /// </summary>
 public static class Nutrition
 {
-    /// <summary>The food's values normalised to 100 g (rounding point 1).</summary>
+    /// <summary>
+    /// True for a per-portion food with no standard portion weight. Such a food is logged by
+    /// fraction of a portion only; its entries have no grams.
+    /// </summary>
+    public static bool IsPortionOnly(Food food)
+    {
+        ArgumentNullException.ThrowIfNull(food);
+        return food.Basis == NutritionBasis.PerPortion && food.StandardPortionGrams is null;
+    }
+
+    /// <summary>The values of one standard portion as printed; only for a per-portion food.</summary>
+    public static NutritionValues OnePortion(Food food)
+    {
+        ArgumentNullException.ThrowIfNull(food);
+        if (food.Basis != NutritionBasis.PerPortion)
+        {
+            throw new InvalidOperationException("The food is not given per portion.");
+        }
+
+        return new NutritionValues(food.Kcal, food.Protein, food.Fat, food.Carbs);
+    }
+
+    /// <summary>
+    /// Totals for a fraction of a portion whose weight is unknown: each value times the
+    /// fraction, rounded once (the single rounding point of a portion-only entry).
+    /// </summary>
+    public static NutritionValues ForPortionFraction(NutritionValues onePortion, decimal fraction)
+    {
+        ArgumentNullException.ThrowIfNull(onePortion);
+        return new NutritionValues(
+            Round(onePortion.Kcal * fraction),
+            Round(onePortion.Protein * fraction),
+            Round(onePortion.Fat * fraction),
+            Round(onePortion.Carbs * fraction));
+    }
+
+    /// <summary>The food's values normalised to 100 g (rounding point 1). Needs a portion weight for a per-portion food.</summary>
     public static NutritionValues Per100g(Food food)
     {
         ArgumentNullException.ThrowIfNull(food);

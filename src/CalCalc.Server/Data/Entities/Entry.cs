@@ -19,20 +19,29 @@ public class Entry
     /// <summary>Food name at logging time.</summary>
     public string FoodName { get; set; } = "";
 
-    /// <summary>Amount eaten, always in grams.</summary>
-    public decimal Grams { get; set; }
+    /// <summary>Amount eaten in grams. Null when the food is portion-only (no weight known).</summary>
+    public decimal? Grams { get; set; }
 
     /// <summary>Set when the amount was entered as a fraction of the standard portion; display only.</summary>
     public decimal? PortionFraction { get; set; }
 
-    /// <summary>Food kcal normalised to 100 g at logging time.</summary>
-    public decimal KcalPer100g { get; set; }
+    /// <summary>Food kcal normalised to 100 g at logging time. Null for a portion-only entry.</summary>
+    public decimal? KcalPer100g { get; set; }
 
-    public decimal ProteinPer100g { get; set; }
+    public decimal? ProteinPer100g { get; set; }
 
-    public decimal FatPer100g { get; set; }
+    public decimal? FatPer100g { get; set; }
 
-    public decimal CarbsPer100g { get; set; }
+    public decimal? CarbsPer100g { get; set; }
+
+    /// <summary>Kcal of one portion at logging time. Set only for a portion-only entry (no grams).</summary>
+    public decimal? KcalPerPortion { get; set; }
+
+    public decimal? ProteinPerPortion { get; set; }
+
+    public decimal? FatPerPortion { get; set; }
+
+    public decimal? CarbsPerPortion { get; set; }
 
     /// <summary>Computed kcal for this entry.</summary>
     public decimal Kcal { get; set; }

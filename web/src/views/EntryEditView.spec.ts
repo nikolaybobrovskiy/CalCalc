@@ -26,7 +26,7 @@ const DATE = '2026-10-28'
 
 const entry: EntryView = {
   id: 'e1', date: DATE, foodId: 12, foodName: 'Yogurt', manufacturerName: null,
-  grams: 100, portionFraction: null, kcal: 60, protein: 5, fat: 3.2, carbs: 4,
+  grams: 100, portionFraction: null, kcal: 60, protein: 5, fat: 3.2, carbs: 4, kcalPerPortion: null, proteinPerPortion: null, fatPerPortion: null, carbsPerPortion: null, kcalPer100g: null, proteinPer100g: null, fatPer100g: null, carbsPer100g: null,
 }
 
 const food: FoodView = {
@@ -103,6 +103,22 @@ describe('EntryEditView leaving and late answers', () => {
     wrapper?.unmount()
     vi.restoreAllMocks()
     vi.clearAllMocks()
+  })
+
+  it('fetches the entry again when the cached copy comes from an older app version', async () => {
+    // An entry cached before the snapshot fields existed has them undefined, not null.
+    const old: Record<string, unknown> = { ...entry }
+    for (const key of ['kcalPer100g', 'proteinPer100g', 'fatPer100g', 'carbsPer100g', 'kcalPerPortion', 'proteinPerPortion', 'fatPerPortion', 'carbsPerPortion']) {
+      delete old[key]
+    }
+    window.history.replaceState({ entry: JSON.stringify(old) }, '')
+    try {
+      await open()
+      expect(api.getDay).toHaveBeenCalled()
+      expect(wrapper.text()).not.toContain('NaN')
+    } finally {
+      window.history.replaceState(null, '')
+    }
   })
 
   it('asks before leaving while the update is still running', async () => {

@@ -85,6 +85,24 @@ public sealed class NutritionTests
     }
 
     [Fact]
+    public void PortionOnlyFoodTotalsAreValueTimesFractionRoundedOnce()
+    {
+        var food = PerPortion(400m, null);
+
+        Assert.True(Nutrition.IsPortionOnly(food));
+        var totals = Nutrition.ForPortionFraction(Nutrition.OnePortion(food), 0.5m);
+
+        Assert.Equal(new NutritionValues(200m, 15m, 6m, 20m), totals);
+    }
+
+    [Fact]
+    public void PortionWithWeightIsNotPortionOnly()
+    {
+        Assert.False(Nutrition.IsPortionOnly(PerPortion(400m, 200m)));
+        Assert.False(Nutrition.IsPortionOnly(new Food { Basis = NutritionBasis.Per100g }));
+    }
+
+    [Fact]
     public void PerPortionFoodWithoutPortionWeightThrows()
     {
         var food = PerPortion(400m, null);

@@ -11,7 +11,7 @@ import { useSave } from '@/composables/useSave'
 import { useToasts } from '@/composables/useToasts'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { isValidDate } from '@/lib/date'
-import { formatAmount, parseNumber, scaleTotals } from '@/lib/nutrition'
+import { forEntry, formatAmount, parseNumber, scaleTotals } from '@/lib/nutrition'
 import { goBack } from '@/lib/navigation'
 
 const route = useRoute()
@@ -52,26 +52,66 @@ useUnsavedChanges(dirty)
  * portion now; a new fraction converts with that current weight.
  */
 const panelFood = computed<AmountFood | null>(() => {
-  if (!entry.value) {
+  // The food decides the amount mode, so nothing shows until it has loaded.
+  if (!entry.value || !food.value) {
     return null
   }
+  const stored = entry.value
+  // A portion-only entry (no grams) is a per-portion food whose weight is unknown: its preview
+  // comes from the one-portion values stored with the entry.
+  const portionOnly = stored.grams === null
   return {
-    name: entry.value.foodName,
-    manufacturerName: entry.value.manufacturerName,
-    basis: 'Per100g',
-    kcal: 0,
-    protein: 0,
-    fat: 0,
-    carbs: 0,
-    standardPortionGrams: food.value?.standardPortionGrams ?? null,
+    name: stored.foodName,
+    manufacturerName: stored.manufacturerName,
+    basis: portionUiFor(stored, food.value) ? 'PerPortion' : 'Per100g',
+    kcal: stored.kcalPerPortion ?? 0,
+    protein: stored.proteinPerPortion ?? 0,
+    fat: stored.fatPerPortion ?? 0,
+    carbs: stored.carbsPerPortion ?? 0,
+    standardPortionGrams: portionOnly ? null : (food.value?.standardPortionGrams ?? null),
     portions: food.value?.portions ?? [],
   }
 })
 
+/**
+ * The amount is entered in portions for a portion-only entry, and for an entry of a per-portion food
+ * that still has a weight. An entry logged in grams whose food lost its weight stays in grams, so it
+ * is edited from its own per-100 g snapshot.
+ */
+function portionUiFor(stored: EntryView, loaded: FoodView): boolean {
+  return stored.grams === null || (loaded.basis === 'PerPortion' && (loaded.standardPortionGrams ?? 0) > 0)
+}
+
+const portionUi = computed(() => panelFood.value?.basis === 'PerPortion')
+
+/** The amount shown first: the stored fraction, or for a weighted per-portion entry its grams as a fraction. */
+function initialAmount(found: EntryView, loaded: FoodView | null): AmountValue {
+  if (found.grams === null) {
+    return { gramsText: '', fraction: found.portionFraction ?? 1 }
+  }
+  if (loaded && portionUiFor(found, loaded)) {
+    const weight = loaded.standardPortionGrams
+    // The stored grams are the amount; the fraction shown is those grams over the current weight, so an
+    // untouched entry previews exactly what is stored even after the food's weight changed.
+    const fraction = weight != null && weight > 0 ? Number((found.grams / weight).toFixed(6)) : (found.portionFraction ?? 1)
+    return { gramsText: '', fraction }
+  }
+  return { gramsText: formatAmount(found.grams), fraction: null }
+}
+
 /** The live preview scales the stored totals by new grams / stored grams. */
 const previewFor = computed(() => {
   const stored = entry.value
-  return stored ? (grams: number) => scaleTotals(stored, stored.grams, grams) : null
+  // A portion-only entry has no grams: its preview is recomputed from the stored per-portion values.
+  if (!stored || stored.grams === null) {
+    return null
+  }
+  // Grams are recomputed from the entry's own per-100 g snapshot, as the server does (item 14 step 3).
+  if (stored.kcalPer100g !== null && stored.proteinPer100g !== null && stored.fatPer100g !== null && stored.carbsPer100g !== null) {
+    const snapshot = { kcal: stored.kcalPer100g, protein: stored.proteinPer100g, fat: stored.fatPer100g, carbs: stored.carbsPer100g }
+    return (grams: number) => forEntry(snapshot, grams)
+  }
+  return (grams: number) => scaleTotals(stored, stored.grams ?? 0, grams)
 })
 
 function onAmount(value: AmountValue): void {
@@ -87,7 +127,15 @@ function readHistoryEntry(): EntryView | null {
   }
   try {
     const parsed = JSON.parse(state.entry) as EntryView
-    return parsed.id === route.params.id ? parsed : null
+    if (parsed.id !== route.params.id) {
+      return null
+    }
+    // An entry cached by an older app version lacks the snapshot fields: fetch it again.
+    const snapshot: unknown[] = [
+      parsed.kcalPer100g, parsed.proteinPer100g, parsed.fatPer100g, parsed.carbsPer100g,
+      parsed.kcalPerPortion, parsed.proteinPerPortion, parsed.fatPerPortion, parsed.carbsPerPortion,
+    ]
+    return snapshot.every((value) => value === null || typeof value === 'number') ? parsed : null
   } catch {
     return null
   }
@@ -117,9 +165,13 @@ async function load(): Promise<void> {
     }
     entry.value = found
     date.value = found.date
-    amount.value = { gramsText: formatAmount(found.grams), fraction: null }
+    amount.value = initialAmount(found, null)
     amountChanged.value = false
     food.value = await getFood(found.foodId)
+    // The food's basis decides whether the amount is grams or portions.
+    if (!amountChanged.value) {
+      amount.value = initialAmount(found, food.value)
+    }
   } catch (e) {
     loadError.value = e instanceof ApiError ? (e.kind === 'unreachable' ? 'Server unreachable.' : e.message) : String(e)
   }
@@ -139,6 +191,10 @@ async function save(): Promise<void> {
   if (amountChanged.value) {
     if (amount.value.fraction != null) {
       body.portionFraction = amount.value.fraction
+    } else if (portionUi.value) {
+      // A per-portion entry takes a fraction only; a typed grams amount is not valid for it.
+      amountError.value = 'Enter an amount in portions.'
+      return
     } else {
       const grams = parseNumber(amount.value.gramsText)
       // The same check as the disabled Save button: Retry must not turn a bad amount into "unchanged".

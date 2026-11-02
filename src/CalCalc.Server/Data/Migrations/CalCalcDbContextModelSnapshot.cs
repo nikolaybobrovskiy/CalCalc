@@ -26,7 +26,11 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
-                    b.Property<decimal>("CarbsPer100g")
+                    b.Property<decimal?>("CarbsPer100g")
+                        .HasPrecision(18, 1)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("CarbsPerPortion")
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
@@ -37,7 +41,11 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
-                    b.Property<decimal>("FatPer100g")
+                    b.Property<decimal?>("FatPer100g")
+                        .HasPrecision(18, 1)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("FatPerPortion")
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
@@ -48,7 +56,7 @@ namespace CalCalc.Server.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
-                    b.Property<decimal>("Grams")
+                    b.Property<decimal?>("Grams")
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
@@ -56,7 +64,11 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
-                    b.Property<decimal>("KcalPer100g")
+                    b.Property<decimal?>("KcalPer100g")
+                        .HasPrecision(18, 1)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("KcalPerPortion")
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
@@ -70,7 +82,11 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
-                    b.Property<decimal>("ProteinPer100g")
+                    b.Property<decimal?>("ProteinPer100g")
+                        .HasPrecision(18, 1)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("ProteinPerPortion")
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
@@ -152,10 +168,7 @@ namespace CalCalc.Server.Data.Migrations
 
                     b.HasIndex("SearchName");
 
-                    b.ToTable("Foods", t =>
-                        {
-                            t.HasCheckConstraint("CK_Foods_StandardPortionGrams", "\"Basis\" <> 'PerPortion' OR (\"StandardPortionGrams\" IS NOT NULL AND CAST(\"StandardPortionGrams\" AS REAL) > 0)");
-                        });
+                    b.ToTable("Foods");
                 });
 
             modelBuilder.Entity("CalCalc.Server.Data.Entities.Manufacturer", b =>

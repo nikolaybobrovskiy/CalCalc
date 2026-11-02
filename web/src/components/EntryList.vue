@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import type { EntryView } from '@/api/types'
-import { formatAmount } from '@/lib/nutrition'
+import { formatAmount, portionLabel } from '@/lib/nutrition'
 
 defineProps<{ entries: EntryView[]; deleting?: string | null }>()
 const emit = defineEmits<{ open: [entry: EntryView]; delete: [entry: EntryView] }>()
 
-function fractionLabel(fraction: number): string {
-  return `${formatAmount(fraction)} portion`
+const fractionLabel = portionLabel
+
+/** The amount as text: grams, or "1 portion" / "1/2 portion" when the food has no weight. */
+function amountText(entry: EntryView): string {
+  if (entry.grams === null) {
+    return fractionLabel(entry.portionFraction ?? 1)
+  }
+  return `${formatAmount(entry.grams)} g${entry.portionFraction != null ? ` (${fractionLabel(entry.portionFraction)})` : ''}`
 }
 </script>
 
@@ -18,7 +24,7 @@ function fractionLabel(fraction: number): string {
           {{ entry.foodName }}<span v-if="entry.manufacturerName" class="muted"> · {{ entry.manufacturerName }}</span>
         </span>
         <span class="amount muted">
-          {{ formatAmount(entry.grams) }} g<template v-if="entry.portionFraction != null"> ({{ fractionLabel(entry.portionFraction) }})</template>
+          {{ amountText(entry) }}
         </span>
         <span class="kcal" data-test="entry-kcal">{{ formatAmount(entry.kcal) }} kcal</span>
       </button>

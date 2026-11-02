@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { forEntry, gramsFromFraction, parseNumber, per100g, round, scaleTotals } from './nutrition'
+import { forEntry, forPortionFraction, gramsFromFraction, parseNumber, per100g, round, scaleTotals } from './nutrition'
 
 // The same cases and expected values as NutritionTests on the server.
 describe('nutrition', () => {
@@ -14,6 +14,12 @@ describe('nutrition', () => {
   it('keeps the values of a per-100 g food', () => {
     const buckwheat = { basis: 'Per100g' as const, kcal: 110, protein: 4.2, fat: 1.1, carbs: 21.3, standardPortionGrams: null }
     expect(per100g(buckwheat)).toEqual({ kcal: 110, protein: 4.2, fat: 1.1, carbs: 21.3 })
+  })
+
+  // The same case as PortionOnlyFoodTotalsAreValueTimesFractionRoundedOnce on the server.
+  it('a portion-only food: half a portion of 400 kcal is 200 kcal, rounded once', () => {
+    expect(forPortionFraction({ basis: 'PerPortion', kcal: 400, protein: 30, fat: 12, carbs: 40, standardPortionGrams: null }, 0.5))
+      .toEqual({ kcal: 200, protein: 15, fat: 6, carbs: 20 })
   })
 
   it('half a portion gives 100 g and 200 kcal', () => {

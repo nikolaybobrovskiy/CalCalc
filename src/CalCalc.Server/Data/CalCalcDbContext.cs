@@ -47,13 +47,6 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
                 .WithOne(p => p.Food)
                 .HasForeignKey(p => p.FoodId)
                 .OnDelete(DeleteBehavior.Cascade);
-
-            // Basis <> 'PerPortion' OR StandardPortionGrams > 0. The value is TEXT, so it is
-            // cast before comparing (a text comparison would accept '0.0'), and NULL is ruled
-            // out explicitly because a CHECK that evaluates to NULL passes.
-            food.ToTable(t => t.HasCheckConstraint(
-                "CK_Foods_StandardPortionGrams",
-                "\"Basis\" <> 'PerPortion' OR (\"StandardPortionGrams\" IS NOT NULL AND CAST(\"StandardPortionGrams\" AS REAL) > 0)"));
         });
 
         modelBuilder.Entity<Manufacturer>(manufacturer =>
@@ -79,6 +72,10 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
             entry.Property(e => e.ProteinPer100g).HasPrecision(Precision, Scale);
             entry.Property(e => e.FatPer100g).HasPrecision(Precision, Scale);
             entry.Property(e => e.CarbsPer100g).HasPrecision(Precision, Scale);
+            entry.Property(e => e.KcalPerPortion).HasPrecision(Precision, Scale);
+            entry.Property(e => e.ProteinPerPortion).HasPrecision(Precision, Scale);
+            entry.Property(e => e.FatPerPortion).HasPrecision(Precision, Scale);
+            entry.Property(e => e.CarbsPerPortion).HasPrecision(Precision, Scale);
             entry.Property(e => e.Kcal).HasPrecision(Precision, Scale);
             entry.Property(e => e.Protein).HasPrecision(Precision, Scale);
             entry.Property(e => e.Fat).HasPrecision(Precision, Scale);

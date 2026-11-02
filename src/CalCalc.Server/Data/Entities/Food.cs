@@ -29,7 +29,7 @@ public class Food
 
     public decimal Carbs { get; set; }
 
-    /// <summary>Weight of the standard portion; required when <see cref="Basis"/> is <c>PerPortion</c>.</summary>
+    /// <summary>Weight of the standard portion. Optional; a per-portion food may have none.</summary>
     public decimal? StandardPortionGrams { get; set; }
 
     public FoodSource Source { get; set; }

@@ -198,7 +198,7 @@ way packages print it — per 100 g, or per portion with the portion weight.
 | `IsFavorite` | ranking flag |
 | `Basis` | `Per100g` or `PerPortion` |
 | `Kcal`, `Protein`, `Fat`, `Carbs` | values **as printed**, for the stated basis |
-| `StandardPortionGrams` | weight of the standard portion; required when `Basis = PerPortion`, optional otherwise |
+| `StandardPortionGrams` | weight of the standard portion; optional for both bases. A `PerPortion` food may have none: it is then logged by portion fraction only (see Entry) |
 | `Source` | `Manual`, `Label`, `Estimate` |
 | `UseCount`, `LastUsedAt` | updated on each logged entry; used for ranking |
 | `IsArchived` | "delete" hides the food from search but keeps it for entry references |
@@ -225,9 +225,10 @@ way packages print it — per 100 g, or per portion with the portion weight.
 | `LoggedAt` | server timestamp |
 | `FoodId` | required reference; foreign key with `ON DELETE RESTRICT`. Foods are never physically deleted, only archived |
 | `FoodName` | snapshot of the name at logging time, so renaming a food does not rewrite past entries |
-| `Grams` | amount eaten, always in grams |
-| `PortionFraction` | set when the user entered e.g. 0.5 of the standard portion; display only |
-| `KcalPer100g`, `ProteinPer100g`, `FatPer100g`, `CarbsPer100g` | snapshot of the food's values normalised to 100 g at logging time |
+| `Grams` | amount eaten in grams; null for a portion-only entry (food is `PerPortion` with no `StandardPortionGrams`) |
+| `PortionFraction` | set when the user entered e.g. 0.5 of the standard portion. For a grams entry it is display only; for a portion-only entry it is the amount |
+| `KcalPerPortion`, `ProteinPerPortion`, `FatPerPortion`, `CarbsPerPortion` | one standard portion as printed, at logging time; set only for a portion-only entry, null otherwise. Editing a portion-only entry recomputes from these, never from the food |
+| `KcalPer100g`, `ProteinPer100g`, `FatPer100g`, `CarbsPer100g` | snapshot of the food's values normalised to 100 g at logging time; null for a portion-only entry |
 | `Kcal`, `Protein`, `Fat`, `Carbs` | computed totals for this entry |
 
 ### Nutrition arithmetic
@@ -239,8 +240,12 @@ way packages print it — per 100 g, or per portion with the portion weight.
 *   All arithmetic in `decimal`; stored values rounded to 1 decimal place;
     totals summed from stored entry values. One static class
     (`Nutrition`) owns these rules and is unit-tested.
+*   Portion-only food (`PerPortion`, no `StandardPortionGrams`): no grams and
+    no per-100 g value. Entry totals = one-portion values × fraction, rounded
+    once (1 decimal, away from zero).
 *   Editing an entry's amount recomputes from the entry's own per-100 g
-    snapshot, never from the current food.
+    snapshot (or, for a portion-only entry, its own per-portion snapshot),
+    never from the current food.
 
 ### Search
 
@@ -668,8 +673,9 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 *   **Proposed Changes**: `DbSet`s for the four entities. Configuration:
     indexes on `Food.SearchName`, unique index on `Manufacturer.SearchName`,
     index on `Entry.Date`; FKs `Entry→Food`, `Food→Manufacturer`
-    (`Restrict`), `Portion→Food` (`Cascade`); check constraint
-    `Basis <> 'PerPortion' OR StandardPortionGrams > 0`; decimal stored as
+    (`Restrict`), `Portion→Food` (`Cascade`); no check constraint on the
+    food basis (a per-portion food may have no weight; the migration
+    `PortionOnlyFoods` dropped the earlier one); decimal stored as
     SQLite `TEXT` via value converter (EF default) with precision 1.
     `SaveChanges` override sets `CreatedAt`/`UpdatedAt` and recomputes
     `SearchName` from `Name` via `SearchText.Normalize`.
@@ -688,8 +694,10 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     `GramsFromFraction(Food, decimal fraction) → decimal`,
     `ForEntry(NutritionValues per100g, decimal grams) → NutritionValues`,
     `Round(decimal) → decimal` (1 decimal, `MidpointRounding.AwayFromZero`).
-    `NutritionValues` is a record `(Kcal, Protein, Fat, Carbs)`. Throws on a
-    per-portion food without `StandardPortionGrams`. Rounding (1 decimal,
+    `NutritionValues` is a record `(Kcal, Protein, Fat, Carbs)`. `Per100g`
+    throws on a per-portion food without `StandardPortionGrams`; a
+    portion-only food uses `OnePortion(Food)` and `ForPortionFraction(values,
+    fraction)` instead (one rounding point, see below). Rounding (1 decimal,
     away from zero) happens at exactly three points, in this order:
     (1) per-100 g snapshot = `Round(value × 100 / StandardPortionGrams)`
     (values of `Per100g` foods are already 1 decimal); (2) grams from a
@@ -728,8 +736,9 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     Fat, Carbs, StandardPortionGrams?, IsFavorite, Source, Portions[])`;
     `PortionDto(Id?, Name, Grams)`. Validation: name required ≤ 200 chars;
     nutrition ≥ 0; kcal per 100 g equivalent ≤ 950; protein + fat + carbs
-    per 100 g ≤ 100; `StandardPortionGrams` required and > 0 for
-    `PerPortion`. Full rules in item 16a.
+    per 100 g ≤ 100; `StandardPortionGrams`, when sent, > 0. A `PerPortion`
+    food may omit it (its nutrition for one portion is enough). Full rules
+    in item 16a.
 
 ##### 16a. Validation rules (applies to items 16, 19, 20)
 
@@ -743,11 +752,13 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     | Portion fraction | `0 < f ≤ 10` |
     | Named portion | name 1–50 characters, unique within the food after normalisation; grams `0 < g ≤ 5000` |
     | Nutrition values | ≥ 0, at most 1 decimal, plus the kcal and P+F+C limits above |
-    | Fraction on a food without `StandardPortionGrams` | error on `portionFraction` |
+    | Fraction on a `Per100g` food without `StandardPortionGrams` | error on `portionFraction` (a `PerPortion` food without a weight takes a fraction of its portion, see below) |
+    | Grams on a `PerPortion` food without `StandardPortionGrams` (portion-only) | error on `grams`: "This food has no weight; enter the amount as a portion fraction." |
+    | Grams on a portion-only entry (`EntryUpdate`) | error on `grams`, same meaning; a fraction is accepted |
     | Enum value that doesn't exist | error on that field |
     | Unknown `FoodId` / `ManufacturerId` in the body | error on that field |
     | Archived food or manufacturer used by a *new* write | error on that field; existing entries keep working |
-    | `EntryCreate` | exactly one of `FoodId` / `NewFood` and exactly one of `Grams` / `PortionFraction` |
+    | `EntryCreate` | exactly one of `FoodId` / `NewFood` and exactly one of `Grams` / `PortionFraction` (a portion-only food takes only a fraction) |
     | `EntryUpdate` | at most one of `Grams` / `PortionFraction` |
     | Unknown id in the URL path | `404` |
     | Error keys | camelCase JSON path, e.g. `newFood.portions[1].grams` |
@@ -789,22 +800,30 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     `EntryUpdate(Date, Grams?, PortionFraction?)` — at most one amount;
     when neither is sent, grams, fraction and totals stay unchanged;
     `EntryView(Id, Date,
-    FoodId, FoodName, ManufacturerName, Grams, PortionFraction, Kcal,
-    Protein, Fat, Carbs)`.
+    FoodId, FoodName, ManufacturerName, Grams?, PortionFraction?, Kcal,
+    Protein, Fat, Carbs, KcalPerPortion?, ProteinPerPortion?, FatPerPortion?,
+    CarbsPerPortion?, KcalPer100g?, ProteinPer100g?, FatPer100g?,
+    CarbsPer100g?)`; the last eight are the entry's own snapshot, so the
+    editor previews an edit exactly as the server will store it. `Grams` is null for a portion-only entry; the
+    client then shows the amount as "1 portion" / "1/2 portion" from
+    `PortionFraction`.
 
 ##### 21. `Features/Entries/EntryEndpoints.cs` (Create)
 
 *   **Type / Scope**: Minimal API group `/api/entries`.
 *   **Proposed Changes**: `POST`: if `Id` exists return it (`200`);
     otherwise in one transaction create `NewFood` if given, compute grams
-    (fraction → grams via `Nutrition`), snapshot per-100 g values and name,
+    (fraction → grams via `Nutrition`; a portion-only food has no grams and
+    stores the one-portion values instead), snapshot per-100 g values (or
+    per-portion values when portion-only) and name,
     compute totals, increment food `UseCount` and set `LastUsedAt`, insert
     (`201`). A unique-constraint race on `Id` is caught and answered with the
     existing entry. `PUT`: change date; if an amount is sent, recompute from
     the entry's own snapshot (a fraction uses the food's *current*
     `StandardPortionGrams` only to convert to grams, then the snapshot
     per-100 g; grams clear `PortionFraction`); if no amount is sent, grams
-    and totals are unchanged. `DELETE`: remove.
+    and totals are unchanged. For a portion-only entry, a fraction is
+    applied to the stored per-portion snapshot; grams are rejected. `DELETE`: remove.
 
 ##### 22. `Features/Days/DayEndpoints.cs` (Create)
 
@@ -821,7 +840,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 ##### 24. `Infrastructure/ApiVersion.cs`, `ApiVersionMiddleware.cs` (Create)
 
 *   **Type / Scope**: Middleware.
-*   **Proposed Changes**: Constant `ApiVersion.Current = 1`. For `/api/*`
+*   **Proposed Changes**: Constant `ApiVersion.Current = 2`. For `/api/*`
     except health: adds `X-CalCalc-Api` to responses; if the request carries
     the header with a different value, responds `409` `{ "reload": true }`
     without running the endpoint. Requests without the header pass (curl,
@@ -881,7 +900,8 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     per 100 g; 0.5 portion → 100 g → 200 kcal; buckwheat 110 kcal/100 g ×
     180 g = 198.0; 1/3 case: 100 kcal per 300 g portion → snapshot 33.3
     kcal/100 g, 1 portion = 300 g → 99.9 kcal (expected, not 100);
-    per-portion food without portion weight throws. Normalisation: "Ёжик  в Тумане " → "ежик в тумане".
+    `Per100g` of a per-portion food without portion weight throws;
+    portion-only `ForPortionFraction(OnePortion, 1)` returns the portion values. Normalisation: "Ёжик  в Тумане " → "ежик в тумане".
 
 ##### 30. `FoodSearchTests.cs` (Create)
 
@@ -930,7 +950,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     `eslint-plugin-vue`. Vite `build.outDir =
     ../src/CalCalc.Server/wwwroot`, `emptyOutDir: true`; dev
     `server.proxy['/api'] = http://127.0.0.1:5180`. Define
-    `__API_VERSION__ = 1`. PWA plugin: manifest (name CalCalc, standalone,
+    `__API_VERSION__ = 2`. PWA plugin: manifest (name CalCalc, standalone,
     theme colour, icons), `workbox.navigateFallbackDenylist: [/^\/api/]`,
     runtime caching none (app shell only), `registerType: 'prompt'`.
     Scripts: `dev`, `build` (`vue-tsc --noEmit && vite build`), `test`,
@@ -1012,7 +1032,9 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 
 *   **Type / Scope**: Screen.
 *   **Proposed Changes**: `SearchBox` autofocused on mount; `FoodResultList`;
-    selecting a result opens `AmountPanel`; "Create '<text>'" opens
+    selecting a result opens `AmountPanel`; Enter in the search box, when
+    the finished search found nothing, opens the same create form as tapping
+    "Create '<text>'" (with results, Enter does nothing new); "Create '<text>'" opens
     `FoodForm` in log mode with the typed text as the name. After a
     successful save, return to the day screen for that date.
 
@@ -1027,7 +1049,10 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     changed it. Fraction buttons show only if the food currently has a
     standard portion; a new fraction converts with the food's current
     portion weight; typing grams clears the stored fraction. The live
-    preview scales the stored totals by new grams / stored grams.
+    preview scales the stored totals by new grams / stored grams. A
+    portion-only entry (grams null) takes a fraction only, shown as a
+    portion fraction (½, 1, 1½ or a typed number, default 1); its preview is
+    the one-portion values × fraction.
 
 ##### 44. `src/components/SearchBox.vue`, `FoodResultList.vue`, `AmountPanel.vue`, `FoodForm.vue`, `ManufacturerPicker.vue`, `EntryList.vue`, `Totals.vue`, `DateSwitcher.vue`, `SaveStatus.vue` (Create)
 
@@ -1037,11 +1062,18 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
         (empty in stage 1).
     *   `FoodResultList`: name · manufacturer, favourite star toggle, kcal
         per 100 g or per portion.
-    *   `AmountPanel`: grams input (numeric keyboard), fraction buttons ½ /
-        1 / 1½ and named portions when present, live kcal/P/F/C preview,
-        Save.
-    *   `FoodForm`: fields from `FoodInput`; basis toggle; "amount eaten"
-        section in log mode; field-level errors.
+    *   `AmountPanel`: grams input (numeric keyboard) for a per-100 g food;
+        for a per-portion food the amount is a fraction of the portion (½ / 1 /
+        1½ buttons and a number field, default 1; no grams field when the
+        portion has no weight). Named portions when present, live kcal/P/F/C
+        preview, Save.
+    *   `FoodForm`: fields from `FoodInput`; basis toggle (pressing a basis
+        button moves focus to Kcal); "amount eaten" section in log mode with a
+        "Standard portion" checkbox shown only when the food has a weight or is
+        per portion (ticked: amount disabled, one standard portion, in grams,
+        following the portion weight; a per-portion food with no weight takes a
+        fraction instead); field-level errors, and a field error clears once
+        its field has a valid value;
     *   `ManufacturerPicker`: type-ahead with "Create '<text>'". Tapping
         it immediately calls `POST /api/manufacturers` and selects the
         returned manufacturer; while it runs, the picker shows a spinner and

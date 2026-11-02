@@ -80,7 +80,7 @@ sc.exe start CalCalc
 
 The service account must be able to write to the data and backup folders. Check it
 with `curl http://127.0.0.1:5180/api/health`; a working server answers
-`{"status":"ok","apiVersion":1,"database":"ok"}`.
+`{"status":"ok","apiVersion":2,"database":"ok"}`.
 
 Other service commands (elevated PowerShell):
 

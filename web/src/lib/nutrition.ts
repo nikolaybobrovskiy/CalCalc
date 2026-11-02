@@ -46,6 +46,27 @@ export function per100g(food: FoodValues): NutritionValues {
   return mapValues(food, (v) => roundHalfAway((tenths(v) * 1000) / portionTenths) / 10)
 }
 
+/**
+ * Totals of a portion-only food (per portion, no weight) for a fraction of one portion. One
+ * rounding point: each value times the fraction, rounded to 1 decimal (same as Nutrition.ForPortionFraction).
+ * The fraction is used as typed, not rounded; only the totals are rounded.
+ */
+export function forPortionFraction(food: FoodValues, fraction: number): NutritionValues {
+  return mapValues(food, (v) => round(v * fraction))
+}
+
+/**
+ * Totals of a fraction of one portion, for any per-portion food: a food with a weight goes
+ * through grams first (rounding steps 1 to 3 of design item 14); a portion-only food uses
+ * forPortionFraction (one rounding point). A per-100 g food is not a portion amount.
+ */
+export function forPortionAmount(food: FoodValues, fraction: number): NutritionValues {
+  if (food.standardPortionGrams == null) {
+    return forPortionFraction(food, fraction)
+  }
+  return forFood(food, gramsFromFraction(food.standardPortionGrams, fraction))
+}
+
 /** Grams from a fraction of the standard portion (rounding step 2). */
 export function gramsFromFraction(standardPortionGrams: number, fraction: number): number {
   return roundHalfAway(fraction * tenths(standardPortionGrams)) / 10
@@ -68,6 +89,22 @@ export function scaleTotals(stored: NutritionValues, storedGrams: number, newGra
     return { ...stored }
   }
   return mapValues(stored, (v) => round((v * newGrams) / storedGrams))
+}
+
+/** Formats a fraction with up to 3 decimals, without trailing zeros (0.25 stays 0.25). */
+export function formatFraction(value: number): string {
+  return String(Number(value.toFixed(3)))
+}
+
+/** An amount in portions as text: "1 portion", "1/2 portion", "1 1/2 portion", "2.5 portions". */
+export function portionLabel(fraction: number): string {
+  if (fraction === 0.5) {
+    return '1/2 portion'
+  }
+  if (fraction === 1.5) {
+    return '1 1/2 portion'
+  }
+  return `${formatFraction(fraction)} ${fraction === 1 ? 'portion' : 'portions'}`
 }
 
 /** Formats a value with at most 1 decimal, without a trailing ".0". */

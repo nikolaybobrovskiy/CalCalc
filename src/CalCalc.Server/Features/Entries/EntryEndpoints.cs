@@ -67,13 +67,9 @@ public static class EntryEndpoints
             }
         }
 
-        if (food is not null && input.PortionFraction is not null && input.Grams is null && food.StandardPortionGrams is null)
+        if (food is not null)
         {
-            errors.Add("portionFraction", "The food has no standard portion weight.");
-        }
-        else if (food is not null && input.PortionFraction is { } fraction && input.Grams is null && !errors.Contains("portionFraction"))
-        {
-            CheckGramsFromFraction(errors, food, fraction);
+            CheckAmountForFood(errors, food, input.Grams, input.PortionFraction);
         }
 
         if (errors.HasErrors)
@@ -86,9 +82,15 @@ public static class EntryEndpoints
         {
             Id = input.Id!.Value,
             Date = input.Date!.Value,
-            PortionFraction = input.PortionFraction,
         };
-        ApplyAmount(entry, food!, input.Grams, input.PortionFraction, Nutrition.Per100g(food!));
+        if (Nutrition.IsPortionOnly(food!))
+        {
+            ApplyPortionFraction(entry, Nutrition.OnePortion(food!), input.PortionFraction!.Value);
+        }
+        else
+        {
+            ApplyGrams(entry, food!, input.Grams, input.PortionFraction, Nutrition.Per100g(food!));
+        }
         entry.FoodName = food!.Name;
         entry.LoggedAt = DateTime.UtcNow;
         if (isNewFood)
@@ -165,13 +167,20 @@ public static class EntryEndpoints
 
         var errors = new ValidationErrors();
         input!.Validate(errors);
-        if (!errors.HasErrors && input.PortionFraction is not null && entry.Food!.StandardPortionGrams is null)
+        if (!errors.HasErrors && entry.Grams is null && input.Grams is not null)
         {
-            errors.Add("portionFraction", "The food has no standard portion weight.");
+            errors.Add("grams", "This entry is logged in portions and has no weight; enter a portion fraction.");
         }
-        else if (!errors.HasErrors && input.PortionFraction is { } fraction)
+        else if (!errors.HasErrors && entry.Grams is not null && input.PortionFraction is { } fraction)
         {
-            CheckGramsFromFraction(errors, entry.Food!, fraction);
+            if (entry.Food!.StandardPortionGrams is null)
+            {
+                errors.Add("portionFraction", "The food has no standard portion weight.");
+            }
+            else
+            {
+                CheckGramsFromFraction(errors, entry.Food!, fraction);
+            }
         }
 
         if (errors.HasErrors)
@@ -180,11 +189,18 @@ public static class EntryEndpoints
         }
 
         entry.Date = input.Date!.Value;
-        if (input.Grams is not null || input.PortionFraction is not null)
+        if (entry.Grams is null && input.PortionFraction is { } portionFraction)
         {
-            var snapshot = new NutritionValues(entry.KcalPer100g, entry.ProteinPer100g, entry.FatPer100g, entry.CarbsPer100g);
-            entry.PortionFraction = input.PortionFraction;
-            ApplyAmount(entry, entry.Food!, input.Grams, input.PortionFraction, snapshot);
+            // A portion-only entry: its own per-portion snapshot, no grams.
+            var onePortion = new NutritionValues(
+                entry.KcalPerPortion!.Value, entry.ProteinPerPortion!.Value, entry.FatPerPortion!.Value, entry.CarbsPerPortion!.Value);
+            ApplyPortionFraction(entry, onePortion, portionFraction);
+        }
+        else if (entry.Grams is not null && (input.Grams is not null || input.PortionFraction is not null))
+        {
+            var snapshot = new NutritionValues(
+                entry.KcalPer100g!.Value, entry.ProteinPer100g!.Value, entry.FatPer100g!.Value, entry.CarbsPer100g!.Value);
+            ApplyGrams(entry, entry.Food!, input.Grams, input.PortionFraction, snapshot);
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -214,16 +230,83 @@ public static class EntryEndpoints
         }
     }
 
-    /// <summary>Sets grams (from grams or a fraction), the per-100 g snapshot and the totals.</summary>
-    private static void ApplyAmount(Entry entry, Food food, decimal? grams, decimal? fraction, NutritionValues per100g)
+    /// <summary>
+    /// Checks the amount for a food at logging time. A portion-only food takes a fraction
+    /// only; other foods need a weight for a fraction.
+    /// </summary>
+    private static void CheckAmountForFood(ValidationErrors errors, Food food, decimal? grams, decimal? fraction)
     {
+        // A malformed amount (both sent, or a bad value) is already reported; do not add a second error.
+        if (errors.Contains("grams") || errors.Contains("portionFraction"))
+        {
+            return;
+        }
+
+        if (Nutrition.IsPortionOnly(food))
+        {
+            if (grams is not null)
+            {
+                errors.Add("grams", "This food has no weight; enter the amount as a portion fraction.");
+            }
+
+            return;
+        }
+
+        if (fraction is not { } f)
+        {
+            return;
+        }
+
+        if (food.StandardPortionGrams is null)
+        {
+            errors.Add("portionFraction", "The food has no standard portion weight.");
+        }
+        else
+        {
+            CheckGramsFromFraction(errors, food, f);
+        }
+    }
+
+    /// <summary>
+    /// A grams entry: grams (from grams or a fraction), the per-100 g snapshot and the totals.
+    /// </summary>
+    private static void ApplyGrams(Entry entry, Food food, decimal? grams, decimal? fraction, NutritionValues per100g)
+    {
+        entry.PortionFraction = fraction;
         entry.Grams = fraction is { } f ? Nutrition.GramsFromFraction(food, f) : grams!.Value;
         entry.KcalPer100g = per100g.Kcal;
         entry.ProteinPer100g = per100g.Protein;
         entry.FatPer100g = per100g.Fat;
         entry.CarbsPer100g = per100g.Carbs;
+        entry.KcalPerPortion = null;
+        entry.ProteinPerPortion = null;
+        entry.FatPerPortion = null;
+        entry.CarbsPerPortion = null;
 
-        var totals = Nutrition.ForEntry(per100g, entry.Grams);
+        var totals = Nutrition.ForEntry(per100g, entry.Grams.Value);
+        entry.Kcal = totals.Kcal;
+        entry.Protein = totals.Protein;
+        entry.Fat = totals.Fat;
+        entry.Carbs = totals.Carbs;
+    }
+
+    /// <summary>
+    /// A portion-only entry: no grams, the per-portion snapshot, and totals = portion × fraction.
+    /// </summary>
+    private static void ApplyPortionFraction(Entry entry, NutritionValues onePortion, decimal fraction)
+    {
+        entry.PortionFraction = fraction;
+        entry.Grams = null;
+        entry.KcalPer100g = null;
+        entry.ProteinPer100g = null;
+        entry.FatPer100g = null;
+        entry.CarbsPer100g = null;
+        entry.KcalPerPortion = onePortion.Kcal;
+        entry.ProteinPerPortion = onePortion.Protein;
+        entry.FatPerPortion = onePortion.Fat;
+        entry.CarbsPerPortion = onePortion.Carbs;
+
+        var totals = Nutrition.ForPortionFraction(onePortion, fraction);
         entry.Kcal = totals.Kcal;
         entry.Protein = totals.Protein;
         entry.Fat = totals.Fat;
