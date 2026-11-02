@@ -18,7 +18,7 @@ describe('client', () => {
     await getDay('2026-11-01')
 
     const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
-    expect((init.headers as Record<string, string>)[API_HEADER]).toBe('2')
+    expect((init.headers as Record<string, string>)[API_HEADER]).toBe(String(__API_VERSION__))
   })
 
   it('reloads the page on 409 with reload: true and saves nothing', async () => {

@@ -262,7 +262,8 @@ public static class InputRules
         return true;
     }
 
-    private static bool OneDecimal(ValidationErrors errors, string key, decimal value)
+    /// <summary>At most 1 decimal place.</summary>
+    public static bool OneDecimal(ValidationErrors errors, string key, decimal value)
     {
         if (decimal.Round(value, 1) != value)
         {

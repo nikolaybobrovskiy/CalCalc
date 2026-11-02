@@ -66,6 +66,7 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
         {
             entry.Property(e => e.Id).ValueGeneratedNever();
             entry.Property(e => e.FoodName).IsRequired();
+            entry.Property(e => e.Kind).HasConversion<string>().HasDefaultValue(EntryKind.Food);
             entry.Property(e => e.Grams).HasPrecision(Precision, Scale);
             // PortionFraction keeps no scale: item 16a limits it to 0 < f ≤ 10 but not to 1 decimal.
             entry.Property(e => e.KcalPer100g).HasPrecision(Precision, Scale);

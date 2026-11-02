@@ -7,8 +7,11 @@ const emit = defineEmits<{ open: [entry: EntryView]; delete: [entry: EntryView] 
 
 const fractionLabel = portionLabel
 
-/** The amount as text: grams, or "1 portion" / "1/2 portion" when the food has no weight. */
+/** The amount as text: "quick" for a quick entry, grams, or "1 portion" / "1/2 portion" when the food has no weight. */
 function amountText(entry: EntryView): string {
+  if (entry.kind === 'Quick') {
+    return 'quick'
+  }
   if (entry.grams === null) {
     return fractionLabel(entry.portionFraction ?? 1)
   }

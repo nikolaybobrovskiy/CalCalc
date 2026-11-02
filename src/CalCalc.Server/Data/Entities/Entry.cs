@@ -12,11 +12,15 @@ public class Entry
     /// <summary>Server timestamp (UTC).</summary>
     public DateTime LoggedAt { get; set; }
 
-    public int FoodId { get; set; }
+    /// <summary>Food entry (snapshots of a food) or quick entry (values typed in directly).</summary>
+    public EntryKind Kind { get; set; } = EntryKind.Food;
+
+    /// <summary>Null for a quick entry, which has no food.</summary>
+    public int? FoodId { get; set; }
 
     public Food? Food { get; set; }
 
-    /// <summary>Food name at logging time.</summary>
+    /// <summary>Food name at logging time. Empty for a quick entry.</summary>
     public string FoodName { get; set; } = "";
 
     /// <summary>Amount eaten in grams. Null when the food is portion-only (no weight known).</summary>
@@ -43,7 +47,10 @@ public class Entry
 
     public decimal? CarbsPerPortion { get; set; }
 
-    /// <summary>Computed kcal for this entry.</summary>
+    /// <summary>Free text of a quick entry, for example "Lunch at work". Null when not given.</summary>
+    public string? Note { get; set; }
+
+    /// <summary>Kcal for this entry: computed for a food entry, typed in for a quick entry.</summary>
     public decimal Kcal { get; set; }
 
     public decimal Protein { get; set; }

@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { ApiError, createEntry, updateEntry, type ApiResponse } from '@/api/client'
-import type { EntryCreate, EntryUpdate, EntryView } from '@/api/types'
+import type { EntryCreate, EntryUpdate, EntryView, QuickInput } from '@/api/types'
 import { newUuid } from '@/lib/uuid'
 
 export const SAVE_TIMEOUT_MS = 15_000
@@ -29,6 +29,10 @@ export interface SaveOptions {
 /** True when an existing entry's date or amount differ from the form. */
 export function entryDiffers(entry: EntryView, form: EntryForm): { date: boolean; amount: boolean; food: boolean } {
   const date = entry.date !== form.date
+  if (form.quick) {
+    // A quick entry has no food; "food" here means the stored entry is not a quick entry at all.
+    return { date, amount: !sameQuick(entry, form.quick), food: entry.kind !== 'Quick' }
+  }
   const amount = form.portionFraction != null
     ? entry.portionFraction !== form.portionFraction
     : entry.grams !== form.grams || entry.portionFraction != null
@@ -36,6 +40,16 @@ export function entryDiffers(entry: EntryView, form: EntryForm): { date: boolean
     ? entry.foodId !== form.foodId
     : form.newFood != null && entry.foodName !== (form.newFood.name ?? '').trim()
   return { date, amount, food }
+}
+
+/** True when a stored quick entry already has the values and note of the form. */
+function sameQuick(entry: EntryView, quick: QuickInput): boolean {
+  const note = (quick.note ?? '').trim()
+  return entry.kcal === quick.kcal
+    && entry.protein === (quick.protein ?? 0)
+    && entry.fat === (quick.fat ?? 0)
+    && entry.carbs === (quick.carbs ?? 0)
+    && (entry.note ?? '') === note
 }
 
 /**
@@ -159,6 +173,9 @@ export function useSave(options: SaveOptions = {}) {
         date: snapshot.date,
         grams: snapshot.portionFraction != null ? null : snapshot.grams,
         portionFraction: snapshot.portionFraction,
+      }
+      if (snapshot.quick) {
+        change.quick = snapshot.quick
       }
       // The same attempt: if the form was left while the answer was on its way, this throws
       // instead of sending a PUT for a form nobody is looking at any more.

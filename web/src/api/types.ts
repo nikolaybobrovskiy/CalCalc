@@ -61,7 +61,19 @@ export interface ManufacturerInput {
   name: string
 }
 
-/** Exactly one of foodId / newFood and exactly one of grams / portionFraction. */
+/** Values of a quick entry. Empty protein, fat and carbs mean 0. */
+export interface QuickInput {
+  kcal: number | null
+  protein: number | null
+  fat: number | null
+  carbs: number | null
+  note: string | null
+}
+
+/**
+ * Exactly one of foodId / newFood / quick. A food takes exactly one of grams / portionFraction;
+ * a quick entry takes neither.
+ */
 export interface EntryCreate {
   id: string
   date: string
@@ -69,20 +81,28 @@ export interface EntryCreate {
   newFood: FoodInput | null
   grams: number | null
   portionFraction: number | null
+  quick?: QuickInput | null
 }
 
-/** At most one of grams / portionFraction; with neither, the amount stays unchanged. */
+/** At most one of grams / portionFraction; with neither, the amount stays unchanged. A quick entry sends `quick`. */
 export interface EntryUpdate {
   date: string
   grams: number | null
   portionFraction: number | null
+  quick?: QuickInput | null
 }
 
 export interface EntryView {
   id: string
   date: string
-  foodId: number
+  /** `Quick` for an entry typed in without a food. Missing in entries cached by an older app version (a food entry). */
+  kind?: 'Food' | 'Quick'
+  /** Null for a quick entry. */
+  foodId: number | null
+  /** The food name; for a quick entry its note, or "Quick entry". */
   foodName: string
+  /** The note of a quick entry; null for a food entry or when empty. */
+  note?: string | null
   manufacturerName: string | null
   /** Null for a portion-only food (no weight known); the amount is then `portionFraction` portions. */
   grams: number | null

@@ -49,7 +49,7 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
-                    b.Property<int>("FoodId")
+                    b.Property<int?>("FoodId")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("FoodName")
@@ -72,7 +72,16 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Food");
+
                     b.Property<DateTime>("LoggedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Note")
                         .HasColumnType("TEXT");
 
                     b.Property<decimal?>("PortionFraction")
@@ -225,8 +234,7 @@ namespace CalCalc.Server.Data.Migrations
                     b.HasOne("CalCalc.Server.Data.Entities.Food", "Food")
                         .WithMany()
                         .HasForeignKey("FoodId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Food");
                 });

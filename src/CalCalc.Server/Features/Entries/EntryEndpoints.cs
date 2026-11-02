@@ -43,6 +43,11 @@ public static class EntryEndpoints
         var errors = new ValidationErrors();
         input.Validate(errors);
 
+        if (input.Quick is { } quick)
+        {
+            return await CreateQuickAsync(db, input, quick, errors, cancellationToken);
+        }
+
         Food? food = null;
         if (input.FoodId is { } foodId && input.NewFood is null)
         {
@@ -146,6 +151,59 @@ public static class EntryEndpoints
     }
 
     /// <summary>
+    /// Creates a quick entry: the typed values are stored as they are, with no food, so no food
+    /// is touched and no usage count changes.
+    /// </summary>
+    private static async Task<IResult> CreateQuickAsync(
+        CalCalcDbContext db, EntryCreate input, QuickInput quick, ValidationErrors errors, CancellationToken cancellationToken)
+    {
+        if (errors.HasErrors)
+        {
+            return ApiErrors.Validation(errors);
+        }
+
+        var entry = new Entry
+        {
+            Id = input.Id!.Value,
+            Date = input.Date!.Value,
+            LoggedAt = DateTime.UtcNow,
+            FoodName = "",
+        };
+        ApplyQuick(entry, quick);
+        db.Entries.Add(entry);
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (DbErrors.IsUniqueViolation(ex))
+        {
+            // A parallel request with the same id won the race.
+            db.ChangeTracker.Clear();
+            var winner = await LoadViewAsync(db, entry.Id, cancellationToken);
+            if (winner is null)
+            {
+                throw;
+            }
+
+            return TypedResults.Ok(winner);
+        }
+
+        return TypedResults.Created($"/api/entries/{entry.Id}", await LoadViewAsync(db, entry.Id, cancellationToken));
+    }
+
+    /// <summary>A quick entry: the typed kcal, protein, fat and carbs (empty means 0) and the note.</summary>
+    private static void ApplyQuick(Entry entry, QuickInput quick)
+    {
+        entry.Kind = EntryKind.Quick;
+        entry.Note = quick.CleanNote();
+        entry.Kcal = quick.Kcal!.Value;
+        entry.Protein = quick.Protein ?? 0m;
+        entry.Fat = quick.Fat ?? 0m;
+        entry.Carbs = quick.Carbs ?? 0m;
+    }
+
+    /// <summary>
     /// Changes the date and optionally the amount. An amount is recomputed from the entry's
     /// own per-100 g snapshot; a fraction uses the food's current standard portion only to
     /// get grams. Without an amount, grams and totals stay unchanged.
@@ -167,7 +225,22 @@ public static class EntryEndpoints
 
         var errors = new ValidationErrors();
         input!.Validate(errors);
-        if (!errors.HasErrors && entry.Grams is null && input.Grams is not null)
+        if (!errors.HasErrors && entry.Kind == EntryKind.Quick)
+        {
+            if (input.Grams is not null || input.PortionFraction is not null)
+            {
+                errors.Add("grams", "A quick entry has no grams or portion fraction.");
+            }
+            else if (input.Quick is { Kcal: null })
+            {
+                errors.Add("quick.kcal", "Required.");
+            }
+        }
+        else if (!errors.HasErrors && input.Quick is not null)
+        {
+            errors.Add("quick", "This entry has a food; quick values are only for a quick entry.");
+        }
+        else if (!errors.HasErrors && entry.Grams is null && input.Grams is not null)
         {
             errors.Add("grams", "This entry is logged in portions and has no weight; enter a portion fraction.");
         }
@@ -189,7 +262,14 @@ public static class EntryEndpoints
         }
 
         entry.Date = input.Date!.Value;
-        if (entry.Grams is null && input.PortionFraction is { } portionFraction)
+        if (entry.Kind == EntryKind.Quick)
+        {
+            if (input.Quick is { } quick)
+            {
+                ApplyQuick(entry, quick);
+            }
+        }
+        else if (entry.Grams is null && input.PortionFraction is { } portionFraction)
         {
             // A portion-only entry: its own per-portion snapshot, no grams.
             var onePortion = new NutritionValues(

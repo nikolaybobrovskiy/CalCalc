@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DateSwitcher from '@/components/DateSwitcher.vue'
 import Totals from '@/components/Totals.vue'
 import EntryList from '@/components/EntryList.vue'
+import SplitAddButton from '@/components/SplitAddButton.vue'
 import { deleteEntry, ApiError } from '@/api/client'
 import type { EntryView } from '@/api/types'
 import { useDay } from '@/composables/useDay'
@@ -28,7 +29,8 @@ function goTo(newDate: string): void {
 
 function openEntry(entry: EntryView): void {
   // The editor gets the entry itself; the date lets it reload the entry after a page refresh.
-  void router.push({ name: 'entry', params: { id: entry.id }, query: { date: entry.date }, state: { entry: JSON.stringify(entry) } })
+  const name = entry.kind === 'Quick' ? 'quick' : 'entry'
+  void router.push({ name, params: { id: entry.id }, query: { date: entry.date }, state: { entry: JSON.stringify(entry) } })
 }
 
 async function remove(entry: EntryView): Promise<void> {
@@ -51,7 +53,7 @@ async function remove(entry: EntryView): Promise<void> {
     <Totals :totals="day?.totals ?? null" />
 
     <div class="add-row">
-      <RouterLink class="btn btn-primary add" :to="{ name: 'add', query: { date } }" data-test="add-button">+ Add</RouterLink>
+      <SplitAddButton :to="{ name: 'add', query: { date } }" :quick-to="{ name: 'quick', query: { date } }" />
     </div>
 
     <p v-if="error" class="error-text">
@@ -68,9 +70,5 @@ async function remove(entry: EntryView): Promise<void> {
 <style scoped>
 .add-row {
   margin-bottom: var(--space-3);
-}
-
-.add {
-  width: 100%;
 }
 </style>

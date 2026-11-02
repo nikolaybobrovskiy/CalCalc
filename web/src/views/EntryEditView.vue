@@ -164,6 +164,11 @@ async function load(): Promise<void> {
       return
     }
     entry.value = found
+    if (found.foodId === null) {
+      // A quick entry has no food; it is edited on its own form.
+      void router.replace({ name: 'quick', params: { id: found.id }, query: { date: found.date }, state: { entry: JSON.stringify(found) } })
+      return
+    }
     date.value = found.date
     amount.value = initialAmount(found, null)
     amountChanged.value = false
@@ -280,7 +285,7 @@ onMounted(load)
       </AmountPanel>
 
       <div class="row actions">
-        <RouterLink class="btn" :to="{ name: 'food', params: { id: entry.foodId } }">Edit food</RouterLink>
+        <RouterLink v-if="entry.foodId !== null" class="btn" :to="{ name: 'food', params: { id: entry.foodId } }">Edit food</RouterLink>
         <button type="button" class="btn btn-danger" :disabled="deleting || busy" data-test="entry-delete" @click="remove">Delete entry</button>
       </div>
     </template>

@@ -128,4 +128,67 @@ public sealed class MigrationTests : IDisposable
             Assert.Equal(NutritionBasis.PerPortion, soup.Basis);
         }
     }
+
+    [Fact]
+    public async Task QuickEntriesMigrationKeepsExistingEntriesAsFoodEntriesAndAllowsQuickEntries()
+    {
+        var file = Path.Combine(_folder, "calcalc.db");
+        var entryId = Guid.Parse("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d");
+
+        await using (var db = CreateContext(file))
+        {
+            await db.Database.MigrateAsync("PortionOnlyFoods");
+            await using var connection = (SqliteConnection)db.Database.GetDbConnection();
+            await connection.OpenAsync();
+            var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO Foods (Name, SearchName, ManufacturerId, IsFavorite, Basis, Kcal, Protein, Fat, Carbs,
+                    StandardPortionGrams, Source, UseCount, LastUsedAt, IsArchived, CreatedAt, UpdatedAt)
+                VALUES ('Yogurt', 'yogurt', NULL, 0, 'Per100g', 60, 4, 2, 6, NULL, 'Manual', 1, '2026-11-01 08:00:00',
+                    0, '2026-11-01 08:00:00', '2026-11-01 08:00:00');
+                INSERT INTO Entries (Id, Date, LoggedAt, FoodId, FoodName, Grams, PortionFraction, KcalPer100g, ProteinPer100g,
+                    FatPer100g, CarbsPer100g, Kcal, Protein, Fat, Carbs)
+                VALUES ('0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D', '2026-11-01', '2026-11-01 08:00:00', 1, 'Yogurt',
+                    180, NULL, 60, 4, 2, 6, 108, 7.2, 3.6, 10.8);
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using (var db = CreateContext(file))
+        {
+            await db.Database.MigrateAsync();
+
+            var existing = await db.Entries.AsNoTracking().SingleAsync(e => e.Id == entryId);
+            Assert.Equal(EntryKind.Food, existing.Kind);
+            Assert.Equal(1, existing.FoodId);
+            Assert.Equal("Yogurt", existing.FoodName);
+            Assert.Equal(180m, existing.Grams);
+            Assert.Equal(108m, existing.Kcal);
+            Assert.Null(existing.Note);
+
+            db.Entries.Add(new Entry
+            {
+                Id = Guid.NewGuid(),
+                Date = new DateOnly(2026, 11, 1),
+                LoggedAt = DateTime.UtcNow,
+                Kind = EntryKind.Quick,
+                FoodName = "",
+                Note = "Lunch at work",
+                Kcal = 650m,
+                Protein = 27.6m,
+                Fat = 4.6m,
+                Carbs = 52.9m,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = CreateContext(file))
+        {
+            var rows = (await db.Entries.AsNoTracking().ToListAsync()).OrderBy(e => e.Kcal).ToList();
+            Assert.Equal([EntryKind.Food, EntryKind.Quick], rows.Select(e => e.Kind));
+            Assert.Null(rows[1].FoodId);
+            Assert.Equal("Lunch at work", rows[1].Note);
+            Assert.Equal(1, (await db.Foods.AsNoTracking().SingleAsync()).UseCount);
+        }
+    }
 }
