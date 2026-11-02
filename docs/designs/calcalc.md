@@ -1069,10 +1069,10 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
         preview, Save.
     *   `FoodForm`: fields from `FoodInput`; basis toggle (pressing a basis
         button moves focus to Kcal); "amount eaten" section in log mode with a
-        "Standard portion" checkbox shown only when the food has a weight or is
-        per portion (ticked: amount disabled, one standard portion, in grams,
-        following the portion weight; a per-portion food with no weight takes a
-        fraction instead); field-level errors, and a field error clears once
+        "Standard portion" checkbox shown only for a per-100 g food with a
+        portion weight, never for a per-portion food, whose amount is already a
+        fraction of the portion (ticked: amount disabled, one standard portion,
+        in grams, following the portion weight); field-level errors, and a field error clears once
         its field has a valid value;
     *   `ManufacturerPicker`: type-ahead with "Create '<text>'". Tapping
         it immediately calls `POST /api/manufacturers` and selects the

@@ -1,6 +1,7 @@
 import { ref, shallowRef } from 'vue'
 import { ApiError, createEntry, updateEntry, type ApiResponse } from '@/api/client'
 import type { EntryCreate, EntryUpdate, EntryView } from '@/api/types'
+import { newUuid } from '@/lib/uuid'
 
 export const SAVE_TIMEOUT_MS = 15_000
 
@@ -39,7 +40,7 @@ export function entryDiffers(entry: EntryView, form: EntryForm): { date: boolean
 
 /**
  * Wraps a create or update call for one form. The entry id is generated once per form
- * (`crypto.randomUUID()`), so every retry sends the same id and the server creates at most
+ * (`newUuid()`), so every retry sends the same id and the server creates at most
  * one entry. Each attempt has a 15 s timeout; a timeout or network failure gives
  * `uncertain`. When `POST /api/entries` answers `200` (the entry already existed from an
  * earlier attempt) and its date or amount differ from the current form, a
@@ -57,7 +58,7 @@ export function useSave(options: SaveOptions = {}) {
   const timeoutMs = options.timeoutMs ?? SAVE_TIMEOUT_MS
   const create = options.create ?? createEntry
   const update = options.update ?? updateEntry
-  const entryId = (options.newId ?? (() => crypto.randomUUID()))()
+  const entryId = (options.newId ?? newUuid)()
 
   const state = ref<SaveState>('idle')
   const error = shallowRef<ApiError | null>(null)

@@ -114,8 +114,8 @@ describe('AddView user-test notes', () => {
     expect(wrapper.findAll('[data-test="food-result"]')).toHaveLength(1)
   })
 
-  // Note 2: the standard portion checkbox shows only with a weight or a per-portion basis, and
-  // ticking it disables the amount at one standard portion.
+  // Note 2: the standard portion checkbox shows only for a per-100 g food with a portion weight
+  // (never for a per-portion food), and ticking it disables the amount at one standard portion.
   it('hides the standard portion checkbox for a per-100 g food with no weight', async () => {
     await openAddView()
     await searchNothing('Soup')
