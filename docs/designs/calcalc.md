@@ -988,9 +988,9 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 *   **Proposed Changes**: Routes `/` (Day), `/day/:date` (Day for date),
     `/add?date=` (Add), `/quick/:id?` (quick entry: create with `?date=`, edit
     with an id), `/food/:id` (edit food), `/entry/:id` (edit entry).
-    The "+ Add" button on the day screen is a split button: the main part
-    opens Add, the dropdown part opens a menu with "Quick entry (kcal
-    only)". The quick entry form has Kcal (focused first), Protein, Fat,
+    The "+ Add" button on the day screen has a same-height quick entry
+    button (lightning icon, labelled "Quick entry (kcal only)") on its
+    right; one tap opens the quick entry form. The quick entry form has Kcal (focused first), Protein, Fat,
     Carbs, an optional Note and Save; Enter saves. In the day list a quick
     entry shows its note or "Quick entry" in the name line and
     `quick · P F C` in the small line.

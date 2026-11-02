@@ -30,55 +30,27 @@ afterEach(() => {
 })
 
 describe('SplitAddButton', () => {
-  it('keeps + Add as the main part and starts with the menu closed', async () => {
+  it('keeps + Add as the main part, with the quick entry button after it', async () => {
     const { wrapper: w } = await mountButton()
 
     const main = w.find('[data-test="add-button"]')
     expect(main.text()).toBe('+ Add')
     expect(main.attributes('href')).toBe('/add?date=2026-11-02')
-    expect(w.find('[data-test="add-menu"]').exists()).toBe(false)
-    expect(w.find('[data-test="add-menu-toggle"]').attributes('aria-expanded')).toBe('false')
+    const links = w.findAll('a').map((a) => a.attributes('data-test'))
+    expect(links).toEqual(['add-button', 'quick-entry-button'])
+    expect(w.find('[role="menu"]').exists()).toBe(false)
   })
 
-  it('opens a menu with the quick entry item from the dropdown part', async () => {
-    const { wrapper: w } = await mountButton()
-
-    await w.find('[data-test="add-menu-toggle"]').trigger('click')
-
-    expect(w.find('[data-test="add-menu-toggle"]').attributes('aria-expanded')).toBe('true')
-    const item = w.find('[data-test="quick-entry-item"]')
-    expect(item.text()).toBe('Quick entry (kcal only)')
-    expect(item.attributes('href')).toBe('/quick?date=2026-11-02')
-  })
-
-  it('goes to the quick entry form and closes when the item is chosen', async () => {
+  it('opens the quick entry form with one tap', async () => {
     const { router, wrapper: w } = await mountButton()
-    await w.find('[data-test="add-menu-toggle"]').trigger('click')
+    const quick = w.find('[data-test="quick-entry-button"]')
+    expect(quick.attributes('aria-label')).toBe('Quick entry (kcal only)')
+    expect(quick.attributes('href')).toBe('/quick?date=2026-11-02')
 
-    await w.find('[data-test="quick-entry-item"]').trigger('click')
+    await quick.trigger('click')
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(router.currentRoute.value.name).toBe('quick')
     expect(router.currentRoute.value.query.date).toBe('2026-11-02')
-    expect(w.find('[data-test="add-menu"]').exists()).toBe(false)
-  })
-
-  it('closes on Escape, on a second tap of the toggle and on a tap outside', async () => {
-    const { wrapper: w } = await mountButton()
-    const toggle = w.find('[data-test="add-menu-toggle"]')
-
-    await toggle.trigger('click')
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await w.vm.$nextTick()
-    expect(w.find('[data-test="add-menu"]').exists()).toBe(false)
-
-    await toggle.trigger('click')
-    await toggle.trigger('click')
-    expect(w.find('[data-test="add-menu"]').exists()).toBe(false)
-
-    await toggle.trigger('click')
-    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await w.vm.$nextTick()
-    expect(w.find('[data-test="add-menu"]').exists()).toBe(false)
   })
 })
