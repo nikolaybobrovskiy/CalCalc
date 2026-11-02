@@ -138,6 +138,9 @@ describe('AddView user-test notes', () => {
 
     const box = wrapper.find('[data-test="standard-portion"]')
     expect(box.exists()).toBe(true)
+    // The checkbox sits below the amount input.
+    const amountInput = wrapper.find('[data-test="food-amount"]').element
+    expect(amountInput.compareDocumentPosition(box.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await box.setValue(true)
     await flushPromises()
 

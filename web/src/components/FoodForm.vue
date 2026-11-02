@@ -213,17 +213,6 @@ const NUTRIENTS = [
     </fieldset>
 
     <div v-if="mode === 'log'" class="field amount">
-      <label v-if="canUseStandardPortion" class="checkbox">
-        <input
-          type="checkbox"
-          data-test="standard-portion"
-          :checked="draft.standardPortion"
-          :disabled="busy"
-          @change="onStandardPortionChange(($event.target as HTMLInputElement).checked)"
-        />
-        Standard portion
-      </label>
-
       <template v-if="portionOnly">
         <span class="label">Amount eaten, portions</span>
         <div class="row">
@@ -253,7 +242,6 @@ const NUTRIENTS = [
           @input="onFractionInput(($event.target as HTMLInputElement).value)"
         />
         <span class="muted small">{{ portionText }}</span>
-        <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
       </template>
 
       <template v-else>
@@ -270,8 +258,20 @@ const NUTRIENTS = [
           data-test="food-amount"
           @input="draft.amountGrams = ($event.target as HTMLInputElement).value"
         />
-        <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
       </template>
+
+      <label v-if="canUseStandardPortion" class="checkbox">
+        <input
+          type="checkbox"
+          data-test="standard-portion"
+          :checked="draft.standardPortion"
+          :disabled="busy"
+          @change="onStandardPortionChange(($event.target as HTMLInputElement).checked)"
+        />
+        Standard portion
+      </label>
+
+      <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
     </div>
 
     <slot />
