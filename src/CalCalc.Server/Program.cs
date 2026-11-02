@@ -4,6 +4,7 @@ using CalCalc.Server.Features.Entries;
 using CalCalc.Server.Features.Foods;
 using CalCalc.Server.Features.Health;
 using CalCalc.Server.Features.Manufacturers;
+using CalCalc.Server.Features.Sync;
 using CalCalc.Server.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -90,6 +91,7 @@ app.MapFoodEndpoints();
 app.MapManufacturerEndpoints();
 app.MapEntryEndpoints();
 app.MapDayEndpoints();
+app.MapSyncEndpoints();
 
 // Front-end routes fall back to index.html; unknown /api paths stay 404. Paths that
 // look like files (sw.js, assets) are left to the static files middleware, so a

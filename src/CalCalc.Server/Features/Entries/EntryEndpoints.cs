@@ -40,6 +40,11 @@ public static class EntryEndpoints
             return TypedResults.Ok(existing);
         }
 
+        if (input.Id is { } deletedId && deletedId != Guid.Empty && await IsDeletedAsync(db, deletedId, cancellationToken))
+        {
+            return EntryDeleted(deletedId);
+        }
+
         var errors = new ValidationErrors();
         input.Validate(errors);
 
@@ -140,6 +145,11 @@ public static class EntryEndpoints
                 var winner = await LoadViewAsync(db, entry.Id, cancellationToken);
                 if (winner is null)
                 {
+                    if (await IsDeletedAsync(db, entry.Id, cancellationToken))
+                    {
+                        return EntryDeleted(entry.Id);
+                    }
+
                     throw;
                 }
 
@@ -183,6 +193,11 @@ public static class EntryEndpoints
             var winner = await LoadViewAsync(db, entry.Id, cancellationToken);
             if (winner is null)
             {
+                if (await IsDeletedAsync(db, entry.Id, cancellationToken))
+                {
+                    return EntryDeleted(entry.Id);
+                }
+
                 throw;
             }
 
@@ -295,10 +310,19 @@ public static class EntryEndpoints
             return EntryNotFound(id);
         }
 
-        db.Entries.Remove(entry);
+        // Kept as a tombstone so sync can tell other devices about the delete.
+        entry.DeletedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
         return TypedResults.NoContent();
     }
+
+    /// <summary>True when the id belongs to a deleted entry (a tombstone).</summary>
+    private static Task<bool> IsDeletedAsync(CalCalcDbContext db, Guid id, CancellationToken cancellationToken) =>
+        db.Entries.IgnoreQueryFilters().AnyAsync(e => e.Id == id && e.DeletedAt != null, cancellationToken);
+
+    /// <summary>A create with the id of a deleted entry: a delete wins, so the entry does not come back.</summary>
+    private static Microsoft.AspNetCore.Http.HttpResults.ProblemHttpResult EntryDeleted(Guid id) =>
+        ApiErrors.Conflict($"Entry {id} was deleted.");
 
     /// <summary>The grams a fraction converts to must also satisfy the grams rule (0 &lt; g ≤ 5000).</summary>
     private static void CheckGramsFromFraction(ValidationErrors errors, Food food, decimal fraction)

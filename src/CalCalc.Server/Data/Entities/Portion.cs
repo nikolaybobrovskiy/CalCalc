@@ -5,6 +5,9 @@ public class Portion
 {
     public int Id { get; set; }
 
+    /// <summary>Client-generated id used by sync. Unique. A portion changes as part of its food.</summary>
+    public Guid Uid { get; set; }
+
     public int FoodId { get; set; }
 
     public Food? Food { get; set; }

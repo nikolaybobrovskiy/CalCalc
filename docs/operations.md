@@ -80,7 +80,7 @@ sc.exe start CalCalc
 
 The service account must be able to write to the data and backup folders. Check it
 with `curl http://127.0.0.1:5180/api/health`; a working server answers
-`{"status":"ok","apiVersion":3,"database":"ok"}`.
+`{"status":"ok","apiVersion":4,"database":"ok"}`.
 
 Other service commands (elevated PowerShell):
 
@@ -130,3 +130,31 @@ backup stops the app before the database is changed.
 4. For a pre-migration backup (`calcalc-premigrate-...db`), also reinstall the build
    named in the file name.
 5. Start the service (`Start-Service CalCalc`).
+
+After a restore, a device that synced after the backup was made is ahead of the
+database. Its next pull answers with `reset`, and the device reloads its copy from the
+server; its own changes that have not been sent yet are still sent. The server can only
+tell this while the device's sync position is ahead of the database, so after a restore
+open the app on every device and let it sync before logging new changes elsewhere.
+Changes that devices sent after the backup and that are no longer on any device are
+lost with the restore.
+
+## Sync data in the database
+
+The offline sync (`/api/sync/pull` and `/api/sync/push`) keeps a few things in
+`calcalc.db` next to the data:
+
+- Deleted entries stay as tombstones (`Entries.DeletedAt` is set) so that every device
+  learns of the delete. They are kept for good; they are small, and the app hides them
+  everywhere else.
+- `SyncOps` remembers the result of every applied push operation by its id, so a
+  device that sends the same operation again (for example after a lost answer) gets
+  the same result and nothing changes twice. Rows are kept for good; a few dozen a
+  day is a few thousand a year.
+- `SyncCounters` holds the last change number. Database triggers keep it and the
+  `ChangeSeq` columns up to date; do not edit these by hand.
+
+Upgrading to this version runs the `OfflineSync` migration (with the usual
+pre-migration backup): every existing food, manufacturer and portion gets a sync id,
+and every food, manufacturer and entry gets a change number (a portion change gives
+its food a new number).

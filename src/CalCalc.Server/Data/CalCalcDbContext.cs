@@ -18,6 +18,17 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
 
     public DbSet<Entry> Entries => Set<Entry>();
 
+    public DbSet<SyncCounter> SyncCounters => Set<SyncCounter>();
+
+    public DbSet<SyncOp> SyncOps => Set<SyncOp>();
+
+    /// <summary>
+    /// False (the default) makes <c>SaveChanges</c> stamp <c>EditedAt</c> and <c>ArrivedAt</c> with the
+    /// server time on every added or changed food, manufacturer and entry, as the older endpoints
+    /// need. The sync push sets it to true and writes both times itself.
+    /// </summary>
+    public bool KeepEditTimes { get; set; }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ArgumentNullException.ThrowIfNull(modelBuilder);
@@ -29,6 +40,7 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
         // Decimals use EF's default SQLite mapping (TEXT through a value converter).
         modelBuilder.Entity<Food>(food =>
         {
+            food.ToTable(t => HasTriggers(t, SyncTriggers.FoodsInsert, SyncTriggers.FoodsUpdate));
             food.Property(f => f.Name).IsRequired();
             food.Property(f => f.SearchName).IsRequired();
             food.Property(f => f.Basis).HasConversion<string>();
@@ -39,6 +51,9 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
             food.Property(f => f.Carbs).HasPrecision(Precision, Scale);
             food.Property(f => f.StandardPortionGrams).HasPrecision(Precision, Scale);
             food.HasIndex(f => f.SearchName);
+            food.HasIndex(f => f.Uid).IsUnique();
+            food.HasIndex(f => f.ChangeSeq);
+            ChangeSeqByTrigger(food.Property(f => f.ChangeSeq));
             food.HasOne(f => f.Manufacturer)
                 .WithMany()
                 .HasForeignKey(f => f.ManufacturerId)
@@ -51,19 +66,26 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
 
         modelBuilder.Entity<Manufacturer>(manufacturer =>
         {
+            manufacturer.ToTable(t => HasTriggers(t, SyncTriggers.ManufacturersInsert, SyncTriggers.ManufacturersUpdate));
             manufacturer.Property(m => m.Name).IsRequired();
             manufacturer.Property(m => m.SearchName).IsRequired();
             manufacturer.HasIndex(m => m.SearchName).IsUnique();
+            manufacturer.HasIndex(m => m.Uid).IsUnique();
+            manufacturer.HasIndex(m => m.ChangeSeq);
+            ChangeSeqByTrigger(manufacturer.Property(m => m.ChangeSeq));
         });
 
         modelBuilder.Entity<Portion>(portion =>
         {
+            portion.ToTable(t => HasTriggers(t, SyncTriggers.PortionsInsert, SyncTriggers.PortionsUpdate, SyncTriggers.PortionsDelete));
             portion.Property(p => p.Name).IsRequired();
             portion.Property(p => p.Grams).HasPrecision(Precision, Scale);
+            portion.HasIndex(p => p.Uid).IsUnique();
         });
 
         modelBuilder.Entity<Entry>(entry =>
         {
+            entry.ToTable(t => HasTriggers(t, SyncTriggers.EntriesInsert, SyncTriggers.EntriesUpdate));
             entry.Property(e => e.Id).ValueGeneratedNever();
             entry.Property(e => e.FoodName).IsRequired();
             entry.Property(e => e.Kind).HasConversion<string>().HasDefaultValue(EntryKind.Food);
@@ -82,11 +104,49 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
             entry.Property(e => e.Fat).HasPrecision(Precision, Scale);
             entry.Property(e => e.Carbs).HasPrecision(Precision, Scale);
             entry.HasIndex(e => e.Date);
+            entry.HasIndex(e => e.ChangeSeq);
+            ChangeSeqByTrigger(entry.Property(e => e.ChangeSeq));
+            // A deleted entry is a tombstone kept for sync; only the sync code reads it (IgnoreQueryFilters).
+            entry.HasQueryFilter(e => e.DeletedAt == null);
             entry.HasOne(e => e.Food)
                 .WithMany()
                 .HasForeignKey(e => e.FoodId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
+
+        modelBuilder.Entity<SyncCounter>(counter =>
+        {
+            counter.Property(c => c.Id).ValueGeneratedNever();
+            counter.HasData(new SyncCounter { Id = SyncCounter.SingleId, Value = 0 });
+        });
+
+        modelBuilder.Entity<SyncOp>(op =>
+        {
+            op.HasKey(o => o.OpId);
+            op.Property(o => o.OpId).ValueGeneratedNever();
+            op.Property(o => o.Result).IsRequired();
+        });
+    }
+
+    /// <summary>Declares the database triggers of a table (see <see cref="SyncTriggers"/>).</summary>
+    private static void HasTriggers<T>(Microsoft.EntityFrameworkCore.Metadata.Builders.TableBuilder<T> table, params string[] names)
+        where T : class
+    {
+        foreach (var name in names)
+        {
+            table.HasTrigger(name);
+        }
+    }
+
+    /// <summary>
+    /// <c>ChangeSeq</c> is written only by the triggers in <see cref="SyncTriggers"/>: EF leaves it
+    /// out of inserts and updates and reads the new value back after saving.
+    /// </summary>
+    private static void ChangeSeqByTrigger(Microsoft.EntityFrameworkCore.Metadata.Builders.PropertyBuilder<long> property)
+    {
+        property.HasDefaultValue(0L).ValueGeneratedOnAddOrUpdate();
+        property.Metadata.SetBeforeSaveBehavior(Microsoft.EntityFrameworkCore.Metadata.PropertySaveBehavior.Ignore);
+        property.Metadata.SetAfterSaveBehavior(Microsoft.EntityFrameworkCore.Metadata.PropertySaveBehavior.Ignore);
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -101,31 +161,95 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 
-    /// <summary>Sets food timestamps and recomputes <c>SearchName</c> from <c>Name</c> on added or changed rows.</summary>
+    /// <summary>
+    /// Sets food timestamps and recomputes <c>SearchName</c> from <c>Name</c> on added or changed
+    /// rows. Gives new foods, manufacturers and portions a <c>Uid</c> when they have none. Unless
+    /// <see cref="KeepEditTimes"/> is set, stamps <c>EditedAt</c> and <c>ArrivedAt</c> with the server
+    /// time on added or changed foods, manufacturers and entries; a portion change counts as a
+    /// change of its food, because sync sends a food together with its portions.
+    /// </summary>
     private void Stamp()
     {
         var now = DateTime.UtcNow;
+
+        foreach (var row in ChangeTracker.Entries<Portion>().ToList())
+        {
+            if (row.State is EntityState.Added && row.Entity.Uid == Guid.Empty)
+            {
+                row.Entity.Uid = Guid.NewGuid();
+            }
+
+            if (!KeepEditTimes && row.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            {
+                var food = row.Entity.Food
+                    ?? ChangeTracker.Entries<Food>().Select(f => f.Entity).FirstOrDefault(f => f.Id == row.Entity.FoodId);
+                if (food is not null)
+                {
+                    SetEditTimes(Entry(food), now);
+                }
+            }
+        }
 
         foreach (var row in ChangeTracker.Entries<Food>())
         {
             if (row.State is EntityState.Added)
             {
                 row.Entity.CreatedAt = now;
+                NewUid(row.Entity.Uid, uid => row.Entity.Uid = uid);
             }
 
             if (row.State is EntityState.Added or EntityState.Modified)
             {
                 row.Entity.UpdatedAt = now;
                 row.Entity.SearchName = SearchText.Normalize(row.Entity.Name);
+                StampEditTimes(row, now);
             }
         }
 
         foreach (var row in ChangeTracker.Entries<Manufacturer>())
         {
+            if (row.State is EntityState.Added)
+            {
+                NewUid(row.Entity.Uid, uid => row.Entity.Uid = uid);
+            }
+
             if (row.State is EntityState.Added or EntityState.Modified)
             {
                 row.Entity.SearchName = SearchText.Normalize(row.Entity.Name);
+                StampEditTimes(row, now);
             }
         }
+
+        foreach (var row in ChangeTracker.Entries<Entry>())
+        {
+            if (row.State is EntityState.Added or EntityState.Modified)
+            {
+                StampEditTimes(row, now);
+            }
+        }
+    }
+
+    private static void NewUid(Guid current, Action<Guid> set)
+    {
+        if (current == Guid.Empty)
+        {
+            set(Guid.NewGuid());
+        }
+    }
+
+    private void StampEditTimes<T>(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<T> row, DateTime now)
+        where T : class
+    {
+        if (!KeepEditTimes)
+        {
+            SetEditTimes(row, now);
+        }
+    }
+
+    private static void SetEditTimes<T>(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<T> row, DateTime now)
+        where T : class
+    {
+        row.Property<DateTime>(nameof(Food.EditedAt)).CurrentValue = now;
+        row.Property<DateTime>(nameof(Food.ArrivedAt)).CurrentValue = now;
     }
 }

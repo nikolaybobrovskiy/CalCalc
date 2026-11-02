@@ -58,4 +58,19 @@ public class Entry
     public decimal Fat { get; set; }
 
     public decimal Carbs { get; set; }
+
+    /// <summary>Position in the server change sequence; set by database triggers on every change. Never written by EF.</summary>
+    public long ChangeSeq { get; set; }
+
+    /// <summary>Client edit time (UTC) of the change that is stored now; decides last-change-wins.</summary>
+    public DateTime EditedAt { get; set; }
+
+    /// <summary>Server time (UTC) when that change arrived; breaks a tie of equal edit times.</summary>
+    public DateTime ArrivedAt { get; set; }
+
+    /// <summary>
+    /// Set when the entry is deleted (UTC, server time). A deleted entry stays as a tombstone so
+    /// sync can tell other devices; a global query filter hides it everywhere else.
+    /// </summary>
+    public DateTime? DeletedAt { get; set; }
 }

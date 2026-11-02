@@ -22,6 +22,9 @@ namespace CalCalc.Server.Data.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime>("ArrivedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<decimal>("Carbs")
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
@@ -34,7 +37,18 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("ChangeSeq")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0L);
+
                     b.Property<DateOnly>("Date")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("EditedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<decimal>("Fat")
@@ -101,11 +115,18 @@ namespace CalCalc.Server.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ChangeSeq");
+
                     b.HasIndex("Date");
 
                     b.HasIndex("FoodId");
 
-                    b.ToTable("Entries");
+                    b.ToTable("Entries", t =>
+                        {
+                            t.HasTrigger("Entries_ChangeSeq_Insert");
+
+                            t.HasTrigger("Entries_ChangeSeq_Update");
+                        });
                 });
 
             modelBuilder.Entity("CalCalc.Server.Data.Entities.Food", b =>
@@ -113,6 +134,9 @@ namespace CalCalc.Server.Data.Migrations
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("ArrivedAt")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("Basis")
                         .IsRequired()
@@ -122,7 +146,15 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("ChangeSeq")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0L);
+
                     b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("EditedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<decimal>("Fat")
@@ -165,6 +197,9 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid>("Uid")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
 
@@ -173,11 +208,21 @@ namespace CalCalc.Server.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ChangeSeq");
+
                     b.HasIndex("ManufacturerId");
 
                     b.HasIndex("SearchName");
 
-                    b.ToTable("Foods");
+                    b.HasIndex("Uid")
+                        .IsUnique();
+
+                    b.ToTable("Foods", t =>
+                        {
+                            t.HasTrigger("Foods_ChangeSeq_Insert");
+
+                            t.HasTrigger("Foods_ChangeSeq_Update");
+                        });
                 });
 
             modelBuilder.Entity("CalCalc.Server.Data.Entities.Manufacturer", b =>
@@ -185,6 +230,17 @@ namespace CalCalc.Server.Data.Migrations
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("ArrivedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("ChangeSeq")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0L);
+
+                    b.Property<DateTime>("EditedAt")
+                        .HasColumnType("TEXT");
 
                     b.Property<bool>("IsArchived")
                         .HasColumnType("INTEGER");
@@ -197,12 +253,25 @@ namespace CalCalc.Server.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid>("Uid")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("ChangeSeq");
 
                     b.HasIndex("SearchName")
                         .IsUnique();
 
-                    b.ToTable("Manufacturers");
+                    b.HasIndex("Uid")
+                        .IsUnique();
+
+                    b.ToTable("Manufacturers", t =>
+                        {
+                            t.HasTrigger("Manufacturers_ChangeSeq_Insert");
+
+                            t.HasTrigger("Manufacturers_ChangeSeq_Update");
+                        });
                 });
 
             modelBuilder.Entity("CalCalc.Server.Data.Entities.Portion", b =>
@@ -222,11 +291,61 @@ namespace CalCalc.Server.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid>("Uid")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("FoodId");
 
-                    b.ToTable("Portions");
+                    b.HasIndex("Uid")
+                        .IsUnique();
+
+                    b.ToTable("Portions", t =>
+                        {
+                            t.HasTrigger("Portions_Food_Delete");
+
+                            t.HasTrigger("Portions_Food_Insert");
+
+                            t.HasTrigger("Portions_Food_Update");
+                        });
+                });
+
+            modelBuilder.Entity("CalCalc.Server.Data.Entities.SyncCounter", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("Value")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("SyncCounters");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            Value = 0L
+                        });
+                });
+
+            modelBuilder.Entity("CalCalc.Server.Data.Entities.SyncOp", b =>
+                {
+                    b.Property<Guid>("OpId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ArrivedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("OpId");
+
+                    b.ToTable("SyncOps");
                 });
 
             modelBuilder.Entity("CalCalc.Server.Data.Entities.Entry", b =>

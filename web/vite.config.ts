@@ -4,7 +4,7 @@ import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 
 // The API version this bundle is built for; it must match ApiVersion.Current on the server.
-const API_VERSION = 3
+const API_VERSION = 4
 
 export default defineConfig({
   plugins: [

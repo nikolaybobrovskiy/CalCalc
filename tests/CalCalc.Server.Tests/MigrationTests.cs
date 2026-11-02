@@ -191,4 +191,88 @@ public sealed class MigrationTests : IDisposable
             Assert.Equal(1, (await db.Foods.AsNoTracking().SingleAsync()).UseCount);
         }
     }
+
+    [Fact]
+    public async Task OfflineSyncMigrationGivesExistingRowsUidsEditTimesAndChangeNumbers()
+    {
+        var file = Path.Combine(_folder, "calcalc.db");
+
+        await using (var db = CreateContext(file))
+        {
+            await db.Database.MigrateAsync("QuickEntries");
+            await using var connection = (SqliteConnection)db.Database.GetDbConnection();
+            await connection.OpenAsync();
+            var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO Manufacturers (Name, SearchName, IsArchived) VALUES ('Danone', 'danone', 0);
+                INSERT INTO Manufacturers (Name, SearchName, IsArchived) VALUES ('Valio', 'valio', 1);
+                INSERT INTO Foods (Name, SearchName, ManufacturerId, IsFavorite, Basis, Kcal, Protein, Fat, Carbs,
+                    StandardPortionGrams, Source, UseCount, LastUsedAt, IsArchived, CreatedAt, UpdatedAt)
+                VALUES ('Yogurt', 'yogurt', 1, 1, 'Per100g', 60, 4, 2, 6, NULL, 'Manual', 2, '2026-11-01 08:00:00',
+                    0, '2026-10-20 08:00:00', '2026-10-25 09:30:00');
+                INSERT INTO Foods (Name, SearchName, ManufacturerId, IsFavorite, Basis, Kcal, Protein, Fat, Carbs,
+                    StandardPortionGrams, Source, UseCount, LastUsedAt, IsArchived, CreatedAt, UpdatedAt)
+                VALUES ('Bread', 'bread', NULL, 0, 'Per100g', 250, 8, 3, 48, NULL, 'Manual', 0, NULL,
+                    0, '2026-10-20 08:00:00', '2026-10-20 08:00:00');
+                INSERT INTO Portions (FoodId, Name, Grams) VALUES (2, 'slice', 30);
+                INSERT INTO Portions (FoodId, Name, Grams) VALUES (2, 'loaf', 400);
+                INSERT INTO Entries (Id, Date, LoggedAt, Kind, FoodId, FoodName, Grams, PortionFraction, KcalPer100g,
+                    ProteinPer100g, FatPer100g, CarbsPer100g, Kcal, Protein, Fat, Carbs)
+                VALUES ('6F1C2C3E-8D4B-4A51-9A49-1A2B3C4D5E6F', '2026-11-01', '2026-11-01 08:00:00', 'Food', 1, 'Yogurt',
+                    180, NULL, 60, 4, 2, 6, 108, 7.2, 3.6, 10.8);
+                INSERT INTO Entries (Id, Date, LoggedAt, Kind, FoodId, FoodName, Note, Kcal, Protein, Fat, Carbs)
+                VALUES ('0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D', '2026-11-01', '2026-11-01 13:00:00', 'Quick', NULL, '',
+                    'Lunch at work', 650, 27.6, 4.6, 52.9);
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using (var db = CreateContext(file))
+        {
+            await db.Database.MigrateAsync();
+
+            var manufacturers = await db.Manufacturers.AsNoTracking().OrderBy(m => m.Id).ToListAsync();
+            var foods = await db.Foods.AsNoTracking().OrderBy(f => f.Id).ToListAsync();
+            var portions = await db.Portions.AsNoTracking().OrderBy(p => p.Id).ToListAsync();
+            var entries = await db.Entries.AsNoTracking().OrderBy(e => e.LoggedAt).ToListAsync();
+
+            // Every row has its own non-empty Uid, readable as a Guid (upper-case text, like EF writes).
+            var uids = manufacturers.Select(m => m.Uid).Concat(foods.Select(f => f.Uid)).Concat(portions.Select(p => p.Uid)).ToList();
+            Assert.Equal(6, uids.Count);
+            Assert.DoesNotContain(Guid.Empty, uids);
+            Assert.Equal(uids.Count, uids.Distinct().Count());
+            Assert.All(uids, uid => Assert.Equal(4, uid.Version));
+
+            // Existing values are kept; edit times come from the best known timestamps.
+            Assert.Equal(["Danone", "Valio"], manufacturers.Select(m => m.Name));
+            Assert.True(manufacturers[1].IsArchived);
+            Assert.Equal(new DateTime(2026, 10, 25, 9, 30, 0), foods[0].EditedAt);
+            Assert.Equal(2, foods[0].UseCount);
+            Assert.Equal(new DateTime(2026, 11, 1, 8, 0, 0), entries[0].EditedAt);
+            Assert.Equal(108m, entries[0].Kcal);
+            Assert.Equal(EntryKind.Quick, entries[1].Kind);
+            Assert.All(entries, e => Assert.Null(e.DeletedAt));
+            Assert.All(manufacturers, m => Assert.NotEqual(default, m.EditedAt));
+
+            // Every food, manufacturer and entry has its own change number, and the counter is at the highest.
+            var numbers = manufacturers.Select(m => m.ChangeSeq).Concat(foods.Select(f => f.ChangeSeq)).Concat(entries.Select(e => e.ChangeSeq)).ToList();
+            Assert.DoesNotContain(0L, numbers);
+            Assert.Equal(numbers.Count, numbers.Distinct().Count());
+            var counter = (await db.SyncCounters.AsNoTracking().SingleAsync()).Value;
+            Assert.Equal(numbers.Max(), counter);
+
+            // After the migration, changes get new, higher numbers through the triggers.
+            var bread = await db.Foods.Include(f => f.Portions).SingleAsync(f => f.Name == "Bread");
+            bread.Portions.RemoveAll(p => p.Name == "loaf");
+            await db.SaveChangesAsync();
+            var yogurt = await db.Foods.SingleAsync(f => f.Name == "Yogurt");
+            yogurt.IsFavorite = false;
+            await db.SaveChangesAsync();
+
+            var after = await db.Foods.AsNoTracking().OrderBy(f => f.Id).ToListAsync();
+            Assert.True(after[1].ChangeSeq > counter);
+            Assert.True(after[0].ChangeSeq > after[1].ChangeSeq);
+            Assert.Equal(after[0].ChangeSeq, (await db.SyncCounters.AsNoTracking().SingleAsync()).Value);
+        }
+    }
 }
