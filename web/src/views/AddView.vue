@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import SearchBox from '@/components/SearchBox.vue'
 import FoodResultList from '@/components/FoodResultList.vue'
 import AmountPanel, { type AmountValue } from '@/components/AmountPanel.vue'
 import FoodForm from '@/components/FoodForm.vue'
+import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError, setFavorite } from '@/api/client'
 import type { FoodInput, FoodSearchItem } from '@/api/types'
 import { useFoodSearch } from '@/composables/useFoodSearch'
+import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
 import { useToasts } from '@/composables/useToasts'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
@@ -26,7 +28,7 @@ const date = computed(() => {
   return typeof q === 'string' && isValidDate(q) ? q : todayLocal()
 })
 
-const { query, results, resultsQuery, loading, error: searchError, refresh } = useFoodSearch()
+const { query, results, resultsQuery, loading, error: searchError, refresh, stop: stopSearch } = useFoodSearch()
 const searchBox = ref<InstanceType<typeof SearchBox> | null>(null)
 
 type Mode = 'search' | 'amount' | 'create'
@@ -45,15 +47,16 @@ watch(amount, () => {
 
 // One save (one entry id) per form: picking a food or opening the create form starts a new one.
 const saver = shallowRef(useSave())
-/**
- * True once this screen has accepted a leave and the next screen is still loading. The form stays
- * up until that screen arrives, but its save path is stopped: Save, Retry and the amount do nothing
- * while the user is on the way out.
- */
-const leaving = ref(false)
-/** The path of the leave this screen accepted, so only that navigation can give the form back. */
-let leaveTarget: string | null = null
-const busy = computed(() => leaving.value || saver.value.state.value === 'saving')
+// Once a leave of this screen is accepted, the screen is finished (see useRetireOnLeave).
+const { retired } = useRetireOnLeave(() => saver.value)
+// A finished screen searches no more: a waiting search is dropped and nothing new is sent.
+watch(retired, (isRetired) => {
+  if (isRetired) {
+    stopSearch()
+  }
+}, { flush: 'sync' })
+/** True while the form must not save or change: a save runs, or this screen was left. */
+const busy = computed(() => retired.value || saver.value.state.value === 'saving')
 
 /**
  * Ends the current form: its running request is stopped and a later answer is ignored, so
@@ -94,11 +97,11 @@ const lockNotice = computed(() => {
     : 'The food was already sent and may be saved, so it stays as it was sent. The amount can still change.'
 })
 
-const dirty = computed(() =>
+const dirty = computed(() => !retired.value && (
   (mode.value === 'amount' && amount.value.gramsText.trim() !== '')
   || mode.value === 'create'
   || saver.value.state.value === 'uncertain'
-  || saver.value.state.value === 'failed')
+  || saver.value.state.value === 'failed'))
 useUnsavedChanges(dirty)
 
 /** "Create '<text>'" shows when a finished search for the typed text found nothing. */
@@ -117,6 +120,9 @@ const formErrors = computed(() => {
 })
 
 function select(item: FoodSearchItem): void {
+  if (retired.value) {
+    return
+  }
   startForm()
   selected.value = item
   amount.value = { gramsText: '', fraction: null }
@@ -124,6 +130,9 @@ function select(item: FoodSearchItem): void {
 }
 
 function openCreate(text: string): void {
+  if (retired.value) {
+    return
+  }
   startForm()
   draft.value = emptyDraft(text)
   clientErrors.value = {}
@@ -132,6 +141,9 @@ function openCreate(text: string): void {
 }
 
 function backToSearch(): void {
+  if (retired.value) {
+    return
+  }
   // Leaving drops this form and its entry id; a later save of the same food would get a new id.
   const question = leaveWarning(saver.value.state.value)
   if (question !== null && !window.confirm(question)) {
@@ -144,63 +156,37 @@ function backToSearch(): void {
   void Promise.resolve().then(() => searchBox.value?.focus())
 }
 
-// The same question for browser or system Back, the "Edit food" link and any other way out.
-onBeforeRouteLeave((to) => {
-  const question = leaveWarning(saver.value.state.value)
-  if (question !== null && !window.confirm(question)) {
-    return false
-  }
-  // Confirmed: the form stops acting here, before the next screen loads, so a save that answers
-  // while the next screen is still loading cannot toast, navigate or touch it. The request is only
-  // suspended, so a leave that is cancelled leaves the form able to save again.
-  leaving.value = true
-  leaveTarget = to.fullPath
-  saver.value.suspend()
-  return true
-})
-
-// A leave that fails (a screen that cannot be loaded) leaves this screen in place: the form must
-// still save. Only the leave this screen accepted counts, so another navigation's failure cannot
-// start a save of a form that is on its way out.
-function leaveFailed(): void {
-  leaving.value = false
-  leaveTarget = null
-}
-const stopAfterEach = router.afterEach((to, _from, failure) => {
-  if (failure && leaveTarget !== null && to.fullPath === leaveTarget) {
-    leaveFailed()
-  }
-})
-const stopOnError = router.onError((_error, to) => {
-  if (leaveTarget !== null && to.fullPath === leaveTarget) {
-    leaveFailed()
-  }
-})
-
-// The screen is gone: a save that ends later must not toast, navigate or touch anything.
-onBeforeUnmount(() => {
-  stopAfterEach()
-  stopOnError()
-  saver.value.discard()
-})
-
 async function toggleFavorite(item: FoodSearchItem): Promise<void> {
+  if (retired.value) {
+    return
+  }
   try {
     await setFavorite(item.id, !item.isFavorite)
   } catch (e) {
-    show(e instanceof ApiError ? e.message : 'Could not change the favourite.')
+    // A screen that was left while the request ran says nothing more.
+    if (!retired.value) {
+      show(e instanceof ApiError ? e.message : 'Could not change the favourite.')
+    }
+  }
+  if (retired.value) {
+    return
   }
   await refresh()
 }
 
 function finish(): void {
+  // The save's answer reaches this point a moment after useSave let it through; a leave accepted in
+  // that moment has retired the screen, and the user's choice of screen wins.
+  if (retired.value) {
+    return
+  }
   show('Saved')
   void router.push(date.value === todayLocal() ? { name: 'today' } : { name: 'day', params: { date: date.value } })
 }
 
 async function saveAmount(): Promise<void> {
   const food = selected.value
-  // busy also covers a leave the user has accepted: Save and Retry do nothing on the way out.
+  // busy also covers a screen that was left: Save and Retry do nothing there.
   if (!food || busy.value) {
     return
   }
@@ -225,7 +211,7 @@ async function saveAmount(): Promise<void> {
 }
 
 async function saveNewFood(): Promise<void> {
-  // busy also covers a leave the user has accepted: Save and Retry do nothing on the way out.
+  // busy also covers a screen that was left: Save and Retry do nothing there.
   if (busy.value) {
     return
   }
@@ -276,16 +262,18 @@ function retry(): void {
 <template>
   <main class="page">
     <header class="page-header">
-      <button v-if="mode !== 'search'" type="button" class="btn btn-icon" aria-label="Back to search" @click="backToSearch">←</button>
+      <button v-if="mode !== 'search'" type="button" class="btn btn-icon" aria-label="Back to search" :disabled="retired" @click="backToSearch">←</button>
       <RouterLink v-else class="btn btn-icon" aria-label="Back to the day" :to="date === todayLocal() ? { name: 'today' } : { name: 'day', params: { date } }">←</RouterLink>
       <h1>Add · {{ dateLabel(date) }}</h1>
     </header>
 
+    <RetiredNotice v-if="retired" />
+
     <template v-if="mode === 'search'">
-      <SearchBox ref="searchBox" v-model="query" autofocus />
+      <SearchBox ref="searchBox" v-model="query" autofocus :disabled="retired" />
       <p v-if="searchError" class="error-text">
         {{ searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message }}
-        <button type="button" class="btn btn-small" @click="refresh">Retry</button>
+        <button type="button" class="btn btn-small" :disabled="retired" @click="refresh">Retry</button>
       </p>
       <FoodResultList :items="results" :create-text="createText" @select="select" @toggle-favorite="toggleFavorite" @create="openCreate" />
       <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted">

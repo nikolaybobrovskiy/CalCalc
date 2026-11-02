@@ -22,9 +22,14 @@ export function useFoodSearch(search: SearchFn = searchFoods, limit = 20) {
   let sequence = 0
   let controller: AbortController | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
+  /** True once the search is stopped for good; from then on nothing is sent. */
+  let stopped = false
 
   async function run(): Promise<void> {
     timer = null
+    if (stopped) {
+      return
+    }
     controller?.abort()
     const current = new AbortController()
     controller = current
@@ -56,6 +61,9 @@ export function useFoodSearch(search: SearchFn = searchFoods, limit = 20) {
    * query, so it is cancelled and its answer dropped right away, not when the next one starts.
    */
   function schedule(): void {
+    if (stopped) {
+      return
+    }
     if (timer !== null) {
       clearTimeout(timer)
     }
@@ -74,18 +82,28 @@ export function useFoodSearch(search: SearchFn = searchFoods, limit = 20) {
     return run()
   }
 
+  /**
+   * Stops searching for good: a waiting search is dropped, the request in flight is cancelled and
+   * its answer ignored, and nothing is sent again (the screen using it is finished or gone).
+   */
+  function stop(): void {
+    stopped = true
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    sequence++
+    controller?.abort()
+    controller = null
+    loading.value = false
+  }
+
   watch(query, schedule)
 
   // The empty query lists favourites and recently used foods, so load it straight away.
   void run()
 
-  onScopeDispose(() => {
-    if (timer !== null) {
-      clearTimeout(timer)
-    }
-    sequence++
-    controller?.abort()
-  })
+  onScopeDispose(stop)
 
-  return { query, results, resultsQuery, loading, error, refresh }
+  return { query, results, resultsQuery, loading, error, refresh, stop }
 }

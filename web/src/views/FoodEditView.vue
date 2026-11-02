@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, ref, shallowRef } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import FoodForm from '@/components/FoodForm.vue'
+import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError, archiveFood, getFood, updateFood } from '@/api/client'
 import type { FoodView, ManufacturerView } from '@/api/types'
+import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
 import { useToasts } from '@/composables/useToasts'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { draftFromFood, draftToInput, type FoodDraft } from '@/lib/foodDraft'
-import { leaveWarning } from '@/lib/leaveWarning'
 import { goBack } from '@/lib/navigation'
 
 const route = useRoute()
@@ -26,59 +27,15 @@ const archiving = ref(false)
 
 const saver = useSave()
 
-/** True once this screen is being left: an answer that arrives later must not toast or navigate. */
-const leaving = ref(false)
-/** True once this screen is gone. */
-let gone = false
-/** True while this screen should stay silent: it is being left, or it is gone. */
-const away = (): boolean => leaving.value || gone
-/** True while the form must not save or change: a save runs, or this screen is being left. */
-const busy = computed(() => leaving.value || saver.state.value === 'saving')
-/** The path of the leave this screen accepted, so only that navigation can give the form back. */
-let leaveTarget: string | null = null
-
-// Leaving drops the form, and an answer that arrives later must not act on another screen.
-onBeforeRouteLeave((to) => {
-  const question = leaveWarning(saver.state.value)
-  if (question !== null && !window.confirm(question)) {
-    return false
-  }
-  // Confirmed: the save and any delete stop acting here, before the next screen loads, so an
-  // answer that arrives while it is still loading cannot toast or navigate.
-  leaving.value = true
-  leaveTarget = to.fullPath
-  saver.suspend()
-  return true
-})
-
-// A leave that is cancelled, or a screen that fails to load, leaves the editor in place: it must
-// still save and still report a delete. Only the leave this editor accepted counts, so another
-// navigation's failure cannot start a save of a form that is on its way out.
-function leaveFailed(): void {
-  leaving.value = false
-  leaveTarget = null
-}
-const stopAfterEach = router.afterEach((to, _from, failure) => {
-  if (failure && leaveTarget !== null && to.fullPath === leaveTarget) {
-    leaveFailed()
-  }
-})
-const stopOnError = router.onError((_error, to) => {
-  if (leaveTarget !== null && to.fullPath === leaveTarget) {
-    leaveFailed()
-  }
-})
-
-onBeforeUnmount(() => {
-  stopAfterEach()
-  stopOnError()
-  gone = true
-  saver.discard()
-})
+// Once a leave of this screen is accepted, the screen is finished (see useRetireOnLeave): a save or
+// delete that answers later must not toast or navigate, and nothing is sent from it again.
+const { retired } = useRetireOnLeave(() => saver)
+/** True while the form must not save or change: a save runs, or this screen was left. */
+const busy = computed(() => retired.value || saver.state.value === 'saving')
 
 /** The form's manufacturer picker is creating one or holds text that is not a chosen manufacturer. */
 const formBlocked = ref(false)
-const dirty = computed(() => draft.value !== null && (formBlocked.value || JSON.stringify(draft.value) !== original.value))
+const dirty = computed(() => !retired.value && draft.value !== null && (formBlocked.value || JSON.stringify(draft.value) !== original.value))
 useUnsavedChanges(dirty)
 
 const errors = computed(() => ({ ...saver.error.value?.fieldErrors, ...clientErrors.value }))
@@ -94,6 +51,10 @@ function manufacturerOf(food: FoodView): ManufacturerView | null {
 }
 
 async function load(): Promise<void> {
+  // A screen that was left loads nothing more.
+  if (retired.value) {
+    return
+  }
   loadError.value = null
   try {
     const loaded = await getFood(id.value)
@@ -107,8 +68,8 @@ async function load(): Promise<void> {
 
 async function save(): Promise<void> {
   // The same gate as the form's Save button, so Retry cannot bypass it. Nothing is sent while a
-  // save runs or the screen is on its way out.
-  if (!draft.value || formBlocked.value || busy.value || away()) {
+  // save runs or after the screen was left.
+  if (!draft.value || formBlocked.value || busy.value) {
     return
   }
   const { input, errors: found } = draftToInput(draft.value)
@@ -117,7 +78,8 @@ async function save(): Promise<void> {
     return
   }
   const updated = await saver.run((signal) => updateFood(id.value, input, signal))
-  if (updated) {
+  // A leave accepted while this answer was on its way has retired the screen: it says and does nothing.
+  if (updated && !retired.value) {
     food.value = updated
     original.value = JSON.stringify(draft.value)
     show('Food saved. Logged entries keep their values.')
@@ -126,21 +88,21 @@ async function save(): Promise<void> {
 }
 
 async function archive(): Promise<void> {
-  // Nothing is sent while the screen is on its way out.
-  if (!food.value || away() || !window.confirm(`Delete "${food.value.name}"? It disappears from search; logged entries stay.`)) {
+  // Nothing is sent after the screen was left.
+  if (!food.value || retired.value || !window.confirm(`Delete "${food.value.name}"? It disappears from search; logged entries stay.`)) {
     return
   }
   archiving.value = true
   try {
     await archiveFood(id.value)
-    if (away()) {
+    if (retired.value) {
       return
     }
     original.value = JSON.stringify(draft.value)
     show('Food deleted')
     goBack(router)
   } catch (e) {
-    if (!away()) {
+    if (!retired.value) {
       show(e instanceof ApiError ? `Not deleted: ${e.message}` : 'Not deleted')
     }
   } finally {
@@ -158,9 +120,11 @@ onMounted(load)
       <h1>Edit food</h1>
     </header>
 
+    <RetiredNotice v-if="retired" />
+
     <p v-if="loadError" class="error-text">
       {{ loadError.kind === 'unreachable' ? 'Server unreachable.' : loadError.message }}
-      <button type="button" class="btn btn-small" @click="load">Retry</button>
+      <button type="button" class="btn btn-small" :disabled="retired" @click="load">Retry</button>
     </p>
     <p v-else-if="!draft" class="muted">Loading…</p>
 
@@ -171,6 +135,7 @@ onMounted(load)
         mode="edit"
         :errors="errors"
         :busy="busy"
+        :lock-food="retired"
         @blocked="formBlocked = $event"
         @save="save"
       >

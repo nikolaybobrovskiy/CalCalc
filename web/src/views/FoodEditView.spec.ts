@@ -1,12 +1,13 @@
 // The food editor starts from the food's own manufacturer (id and name), so saving keeps it,
 // even when that manufacturer is archived and no longer shows in manufacturer search.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h, type Component } from 'vue'
-import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
+import { effectScope, h, watch, type Component } from 'vue'
+import { createMemoryHistory, createRouter, isNavigationFailure, RouterView, type Router } from 'vue-router'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '@/api/client'
 import type { FoodInput, FoodView } from '@/api/types'
 import { useToasts } from '@/composables/useToasts'
+import { RETIRED_NOTICE } from '@/lib/leaveWarning'
 import FoodEditView from './FoodEditView.vue'
 
 const api = vi.hoisted(() => ({
@@ -31,10 +32,13 @@ let wrapper: VueWrapper
 let router: Router
 /** Lets the next screen's on-demand part finish loading; used by the slow-destination test. */
 let releaseNext: (() => void) | null = null
+/** One entry per load of the next screen, oldest first, so each navigation can end on its own. */
+let nextLoads: (() => void)[] = []
 /** A second screen that loads on demand, for a leave that is accepted while another is pending. */
 let releaseSecond: (() => void) | null = null
 
 async function open(food: FoodView): Promise<void> {
+  nextLoads = []
   api.getFood.mockResolvedValue(food)
   api.updateFood.mockImplementation(async (_id: number, input: FoodInput) => ({ ...food, kcal: input.kcal ?? food.kcal }))
   const Stub: Component = { render: () => h('p', 'day screen') }
@@ -44,7 +48,14 @@ async function open(food: FoodView): Promise<void> {
       { path: '/', name: 'today', component: Stub },
       { path: '/food/:id', name: 'food', component: FoodEditView },
       // The real app loads screens on demand, so a leave can take a moment to finish.
-      { path: '/next', name: 'next', component: () => new Promise<Component>((resolve) => { releaseNext = () => resolve(Stub) }) },
+      {
+        path: '/next',
+        name: 'next',
+        component: () => new Promise<Component>((resolve) => {
+          releaseNext = () => resolve(Stub)
+          nextLoads.push(releaseNext)
+        }),
+      },
       { path: '/second', name: 'second', component: () => new Promise<Component>((resolve) => { releaseSecond = () => resolve(Stub) }) },
       // A screen that cannot be loaded: the leave fails and this editor stays.
       { path: '/broken', name: 'broken', component: async () => { throw new Error('The screen could not be loaded.') } },
@@ -262,7 +273,7 @@ describe('FoodEditView manufacturer', () => {
     releaseSecond?.()
   })
 
-  it('lets the editor save again when the leave is cancelled', async () => {
+  it('shows the retired notice and keeps Save disabled when the leave fails', async () => {
     await open(kefir)
     const answers: ((updated: FoodView) => void)[] = []
     api.updateFood.mockImplementation(() => new Promise<FoodView>((resolve) => {
@@ -273,21 +284,174 @@ describe('FoodEditView manufacturer', () => {
     await flushPromises()
     vi.spyOn(window, 'confirm').mockReturnValue(true)
 
-    // The next screen cannot be loaded, so the editor stays and must still be usable.
+    // The next screen cannot be loaded, so the editor stays, closed for good.
     void router.push({ name: 'broken' }).catch(() => {})
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('food')
+    expect(wrapper.find('[data-test="retired-notice"]').text()).toContain(RETIRED_NOTICE)
+    expect(wrapper.find('[data-test="retired-reload"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="food-save"]').element.hasAttribute('disabled')).toBe(true)
+    expect(wrapper.find('[data-test="food-archive"]').element.hasAttribute('disabled')).toBe(true)
+    expect(wrapper.find('fieldset').element.hasAttribute('disabled')).toBe(true)
 
     answers[0]({ ...kefir, kcal: 55 })
     await flushPromises()
+    await wrapper.find('form').trigger('submit')
+    await wrapper.find('[data-test="food-archive"]').trigger('click')
+    await flushPromises()
+    expect(api.updateFood).toHaveBeenCalledOnce()
+    expect(api.archiveFood).not.toHaveBeenCalled()
     expect(router.currentRoute.value.name).toBe('food')
     expect(toastMessages()).not.toContain('Food saved. Logged entries keep their values.')
+    expect(wrapper.find('[data-test="food-save"]').element.hasAttribute('disabled')).toBe(true)
+  })
 
+  it('keeps the screen closed when two leaves go to the same screen and the older one fails, with a delete running (same-URL leaves)', async () => {
+    // The round-4 reproduction for the food editor: before the fix the older navigation's failure
+    // gave the editor back while the newer leave was still loading, so the delete toasted and navigated.
+    await open(kefir)
+    let answer: () => void = () => {}
+    api.archiveFood.mockImplementation(() => new Promise<void>((resolve) => {
+      answer = resolve
+    }))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await wrapper.find('[data-test="food-archive"]').trigger('click')
+    await flushPromises()
+
+    const older = router.push({ name: 'next' })
+    await flushPromises()
+    const newer = router.push({ name: 'next' })
+    await flushPromises()
+    expect(nextLoads).toHaveLength(2)
+
+    nextLoads[0]()
+    expect(isNavigationFailure(await older)).toBe(true)
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('food')
+    expect(wrapper.find('[data-test="food-save"]').element.hasAttribute('disabled')).toBe(true)
+
+    answer()
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('food')
+    expect(toastMessages()).toEqual([])
+    expect(api.updateFood).not.toHaveBeenCalled()
+    expect(api.archiveFood).toHaveBeenCalledOnce()
+
+    nextLoads[1]()
+    await newer
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('next')
+    expect(toastMessages()).toEqual([])
+  })
+
+  it('keeps the screen closed when two leaves go to the same screen and the older one fails, with a save running (same-URL leaves)', async () => {
+    await open(kefir)
+    const answers: ((updated: FoodView) => void)[] = []
+    api.updateFood.mockImplementation(() => new Promise<FoodView>((resolve) => {
+      answers.push(resolve)
+    }))
+    await wrapper.find('[data-test="food-kcal"]').setValue('55')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    expect(api.updateFood).toHaveBeenCalledTimes(2)
-    answers[1]({ ...kefir, kcal: 55 })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    const older = router.push({ name: 'next' })
     await flushPromises()
-    expect(toastMessages()).toContain('Food saved. Logged entries keep their values.')
+    const newer = router.push({ name: 'next' })
+    await flushPromises()
+    // The second leave asks nothing: the form was already closed by the first one.
+    expect(confirm).toHaveBeenCalledOnce()
+
+    nextLoads[0]()
+    expect(isNavigationFailure(await older)).toBe(true)
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('food')
+    expect(wrapper.find('[data-test="food-save"]').element.hasAttribute('disabled')).toBe(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    answers[0]({ ...kefir, kcal: 55 })
+    await flushPromises()
+    expect(api.updateFood).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.name).toBe('food')
+    expect(toastMessages()).toEqual([])
+
+    nextLoads[1]()
+    await newer
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('next')
+    expect(toastMessages()).toEqual([])
+  })
+
+  it('lets the leave win when it is accepted just as the save finishes', async () => {
+    // The save's answer reaches this screen a few promise steps after useSave lets it through. A
+    // leave accepted in that moment retires the screen; from then on the save must not toast or go
+    // Back over the chosen screen. The leave is tried at each step.
+    for (let steps = 0; steps <= 8; steps++) {
+      if (steps > 0) {
+        wrapper.unmount()
+      }
+      await open(kefir)
+      const answers: ((updated: FoodView) => void)[] = []
+      api.updateFood.mockImplementation(() => new Promise<FoodView>((resolve) => {
+        answers.push(resolve)
+      }))
+      await wrapper.find('[data-test="food-kcal"]').setValue('55')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+      expect(answers).toHaveLength(1)
+
+      // Records, in order, when the screen retires and every toast or navigation it starts.
+      const log: string[] = []
+      const view = wrapper.findComponent(FoodEditView).vm as unknown as { retired: boolean }
+      const scope = effectScope()
+      scope.run(() => {
+        watch(() => view.retired, (now) => { if (now) log.push('retired') }, { flush: 'sync' })
+        watch(() => toastMessages().length, (now, before) => { if (now > before) log.push('toast') }, { flush: 'sync' })
+      })
+      const realPush = router.push.bind(router)
+      const realBack = router.back.bind(router)
+      const realReplace = router.replace.bind(router)
+      vi.spyOn(router, 'back').mockImplementation(() => {
+        log.push('navigate')
+        realBack()
+      })
+      vi.spyOn(router, 'replace').mockImplementation((to) => {
+        log.push('navigate')
+        return realReplace(to)
+      })
+
+      answers[0]({ ...kefir, kcal: 55 })
+      for (let i = 0; i < steps; i++) {
+        await Promise.resolve()
+      }
+      const leave = realPush({ name: 'next' })
+      await flushPromises()
+      nextLoads.forEach((load) => load())
+      await leave
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await flushPromises()
+      scope.stop()
+
+      expect(log, `leave after ${steps} promise steps`).toContain('retired')
+      expect(log.slice(log.indexOf('retired') + 1), `leave after ${steps} promise steps: ${log.join(', ')}`).toEqual([])
+    }
+  })
+
+  it('loads nothing more after a failed leave, even with the load error on screen', async () => {
+    api.getFood.mockRejectedValueOnce(new ApiError('unreachable', 'The server cannot be reached.'))
+    await open(kefir)
+    expect(wrapper.text()).toContain('Server unreachable.')
+
+    void router.push({ name: 'broken' }).catch(() => {})
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('food')
+    expect(wrapper.find('[data-test="retired-notice"]').exists()).toBe(true)
+    const loadRetry = wrapper.find('.error-text button')
+    expect(loadRetry.element.hasAttribute('disabled')).toBe(true)
+
+    await loadRetry.trigger('click')
+    await flushPromises()
+    expect(api.getFood).toHaveBeenCalledOnce()
   })
 })

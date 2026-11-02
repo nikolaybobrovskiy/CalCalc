@@ -49,10 +49,9 @@ export function entryDiffers(entry: EntryView, form: EntryForm): { date: boolean
  * locks the new-food fields while the state is `uncertain`). If the food still differs, the
  * state is `failed` with a `mismatch` error that tells the user how to fix it.
  *
- * A form outlives nobody. While its screen is being left the caller runs `suspend()`, which
- * aborts the running request and ignores its answer, so nothing acts on the screen that loads
- * next; if that leave is cancelled the form can still save again. When the screen is gone the
- * caller runs `discard()`, which retires the form for good (its state goes back to idle).
+ * A form outlives nobody. Once the user has chosen to leave it (or its screen is gone) the
+ * caller runs `discard()`, which retires the form for good: the running request is aborted, its
+ * answer is ignored and nothing is sent again.
  */
 export function useSave(options: SaveOptions = {}) {
   const timeoutMs = options.timeoutMs ?? SAVE_TIMEOUT_MS
@@ -73,15 +72,16 @@ export function useSave(options: SaveOptions = {}) {
   /** True once this form is gone; from then on a late answer changes nothing. */
   let discarded = false
   /**
-   * Counts the attempts this form has begun. Stopping the form raises it, which makes the answer
-   * of the attempt in flight stale; a later attempt works normally and is counted afresh.
+   * Counts the attempts this form has begun. Only the newest attempt may change the form, so an
+   * older attempt's answer is stale; `discard()` raises it too, which makes the attempt in flight
+   * stale.
    */
   let attempts = 0
 
   /**
-   * Runs one request with its own timeout. `mine` is the attempt this request belongs to: a stop
-   * that happened since it began makes the answer stale, so nothing that follows it runs — not a
-   * follow-up PUT either.
+   * Runs one request with its own timeout. `mine` is the attempt this request belongs to: if the
+   * form was left or a newer attempt began since, the answer is stale, so nothing that follows it
+   * runs — not a follow-up PUT either.
    */
   async function attempt<T>(op: (signal: AbortSignal) => Promise<T>, mine: number): Promise<T> {
     if (discarded || mine !== attempts) {
@@ -159,7 +159,7 @@ export function useSave(options: SaveOptions = {}) {
         grams: snapshot.portionFraction != null ? null : snapshot.grams,
         portionFraction: snapshot.portionFraction,
       }
-      // The same attempt: if the form was stopped while the answer was on its way, this throws
+      // The same attempt: if the form was left while the answer was on its way, this throws
       // instead of sending a PUT for a form nobody is looking at any more.
       return attempt((signal) => update(entryId, change, signal), mine)
     })
@@ -176,12 +176,12 @@ export function useSave(options: SaveOptions = {}) {
   }
 
   /**
-   * Stops this form from acting while its screen is being left: the running request is aborted,
-   * its state goes back to idle and the answer of that attempt is ignored, so nothing acts on the
-   * screen that loads next. The form is not retired: if the leave is cancelled the user can save
-   * again, and the answer of the abandoned attempt stays ignored.
+   * Retires this form for good: the user left it, or its screen is gone. The running request is
+   * aborted, the state goes back to idle and every later answer is ignored, so nothing asks about,
+   * saves, toasts or navigates from a form that was left. There is no way back.
    */
-  function suspend(): void {
+  function discard(): void {
+    discarded = true
     attempts++
     running?.abort()
     running = null
@@ -189,19 +189,10 @@ export function useSave(options: SaveOptions = {}) {
     error.value = null
   }
 
-  /**
-   * Retires this form for good: the screen is gone. The running request is aborted, the state goes
-   * back to idle and every later answer is ignored, so nothing asks about a form that was left.
-   */
-  function discard(): void {
-    discarded = true
-    suspend()
-  }
-
   /** Field errors of the last failed save, keyed by camelCase JSON path. */
   function fieldErrors(): Record<string, string[]> {
     return error.value?.fieldErrors ?? {}
   }
 
-  return { entryId, state, error, entryExists, saveEntry, run, retry, suspend, discard, fieldErrors }
+  return { entryId, state, error, entryExists, saveEntry, run, retry, discard, fieldErrors }
 }

@@ -2,13 +2,15 @@
 // the real component: one test per row of the save-flow state table (field lock, what Retry
 // and Save send, status, Back) plus the rows for leaving while the save is still running.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h, type Component } from 'vue'
-import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
+import { effectScope, h, watch, type Component } from 'vue'
+import { createMemoryHistory, createRouter, isNavigationFailure, RouterView, type Router } from 'vue-router'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError, type ApiResponse } from '@/api/client'
 import type { EntryCreate, EntryUpdate, EntryView, FoodSearchItem } from '@/api/types'
 import FoodResultList from '@/components/FoodResultList.vue'
+import { SEARCH_DEBOUNCE_MS } from '@/composables/useFoodSearch'
 import { useToasts } from '@/composables/useToasts'
+import { RETIRED_NOTICE } from '@/lib/leaveWarning'
 import AddView from './AddView.vue'
 
 const api = vi.hoisted(() => ({
@@ -16,6 +18,7 @@ const api = vi.hoisted(() => ({
   searchManufacturers: vi.fn(),
   createEntry: vi.fn(),
   updateEntry: vi.fn(),
+  setFavorite: vi.fn(),
 }))
 
 vi.mock('@/api/client', async (importOriginal) => {
@@ -47,8 +50,11 @@ let creates: EntryCreate[]
 let updates: { id: string; body: EntryUpdate }[]
 /** Lets the food screen's lazy part finish loading; used by the slow-destination test. */
 let releaseFood: (() => void) | null = null
+/** One entry per load of the slow food screen, oldest first, so each navigation can end on its own. */
+let foodLoads: (() => void)[] = []
 
 async function openAddView(options: { foodRoute?: 'slow' | 'broken' } = {}): Promise<void> {
+  foodLoads = []
   router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -60,7 +66,10 @@ async function openAddView(options: { foodRoute?: 'slow' | 'broken' } = {}): Pro
         path: '/food/:id',
         name: 'food',
         component: options.foodRoute === 'slow'
-          ? () => new Promise<Component>((resolve) => { releaseFood = () => resolve(Stub) })
+          ? () => new Promise<Component>((resolve) => {
+            releaseFood = () => resolve(Stub)
+            foodLoads.push(releaseFood)
+          })
           : options.foodRoute === 'broken'
             ? async () => { throw new Error('The food screen could not be loaded.') }
             : Stub,
@@ -613,8 +622,9 @@ describe('AddView save flow', () => {
     expect(routeName()).toBe('food')
   })
 
-  it('lets the form save again when the leave is cancelled', async () => {
-    // The food screen fails to load, so the add screen stays; the form must still be usable.
+  it('shows the retired notice and keeps Save disabled when the leave fails', async () => {
+    // The food screen fails to load, so the add screen stays. The leave was accepted, so the form
+    // is closed for good: no save from it, and the notice offers a reload.
     const answers = createHangs()
     await openAmountPanel(FOOD, { foodRoute: 'broken' })
     await wrapper.find('[data-test="amount-grams"]').setValue('150')
@@ -624,23 +634,158 @@ describe('AddView save flow', () => {
     await wrapper.find('a[href="/food/12"]').trigger('click')
     await flushPromises()
     expect(routeName()).toBe('add')
-    expect(wrapper.find('[data-test="amount-grams"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="retired-notice"]').text()).toContain(RETIRED_NOTICE)
+    expect(wrapper.find('[data-test="retired-reload"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="amount-save"]').element.hasAttribute('disabled')).toBe(true)
+    expect(wrapper.find('[data-test="amount-grams"]').element.hasAttribute('disabled')).toBe(true)
 
-    // The abandoned attempt's answer changes nothing, and Save starts a new one with the same id.
+    // The abandoned attempt's answer changes nothing, and Save sends nothing.
     answers[0]({ status: 201, data: saved() })
     await flushPromises()
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(creates).toHaveLength(1)
     expect(routeName()).toBe('add')
     expect(toastMessages()).not.toContain('Saved')
+    expect(wrapper.find('[data-test="save-status"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="amount-save"]').element.hasAttribute('disabled')).toBe(true)
+  })
 
-    await wrapper.find('[data-test="amount-save"]').trigger('click')
-    await flushPromises()
-    expect(creates).toHaveLength(2)
-    expect(creates[1].id).toBe(creates[0].id)
-    expect(status()).toContain('Saving')
+  it('keeps the screen closed when two leaves go to the same screen and the older one fails (same-URL leaves)', async () => {
+    // The round-4 reproduction: two accepted leaves to the same URL while the save runs. The older
+    // navigation ends as a failure while the newer one is still loading; before the fix that failure
+    // gave the form back, so a second POST, a "Saved" toast and a navigation to the day followed.
+    const answers = createHangs()
+    await openAmountPanel(FOOD, { foodRoute: 'slow' })
+    await wrapper.find('[data-test="amount-grams"]').setValue('150')
+    await save()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
 
-    answers[1]({ status: 201, data: saved() })
+    const older = router.push({ name: 'food', params: { id: 12 } })
     await flushPromises()
-    expect(routeName()).toBe('day')
+    const newer = router.push({ name: 'food', params: { id: 12 } })
+    await flushPromises()
+    // The second leave asks nothing: the form was already closed by the first one.
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(foodLoads).toHaveLength(2)
+
+    foodLoads[0]()
+    expect(isNavigationFailure(await older)).toBe(true)
+    await flushPromises()
+    expect(routeName()).toBe('add')
+    expect(wrapper.find('[data-test="amount-save"]').element.hasAttribute('disabled')).toBe(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    answers[0]({ status: 201, data: saved() })
+    await flushPromises()
+    expect(creates).toHaveLength(1)
+    expect(toastMessages()).not.toContain('Saved')
+    expect(routeName()).toBe('add')
+
+    foodLoads[1]()
+    await newer
+    await flushPromises()
+    expect(routeName()).toBe('food')
+    expect(creates).toHaveLength(1)
+    expect(toastMessages()).not.toContain('Saved')
+  })
+
+  it.each(['finished', 'failed'] as const)('says and searches nothing when a favourite request ends after a %s leave', async (outcome) => {
+    let answerFavorite: (error: ApiError) => void = () => {}
+    api.setFavorite.mockImplementation(() => new Promise<void>((_resolve, reject) => {
+      answerFavorite = reject
+    }))
+    await openAddView(outcome === 'failed' ? { foodRoute: 'broken' } : {})
+    const searches = api.searchFoods.mock.calls.length
+    wrapper.findComponent(FoodResultList).vm.$emit('toggle-favorite', FOOD)
+    await flushPromises()
+    expect(api.setFavorite).toHaveBeenCalledOnce()
+
+    await router.push({ name: 'food', params: { id: 12 } }).catch(() => {})
+    await flushPromises()
+    expect(routeName()).toBe(outcome === 'failed' ? 'add' : 'food')
+
+    answerFavorite(new ApiError('unreachable', 'The server cannot be reached.'))
+    await flushPromises()
+    expect(toastMessages()).toEqual([])
+    expect(api.searchFoods.mock.calls.length).toBe(searches)
+  })
+
+  it('sends no search from a retired search screen', async () => {
+    api.searchFoods.mockRejectedValue(new ApiError('unreachable', 'The server cannot be reached.'))
+    await openAddView({ foodRoute: 'broken' })
+    expect(wrapper.text()).toContain('Server unreachable.')
+    // Typing schedules a search for a moment later; the leave comes before it is sent.
+    await wrapper.find('[data-test="search-input"]').setValue('kef')
+    const searches = api.searchFoods.mock.calls.length
+
+    await router.push({ name: 'food', params: { id: 12 } }).catch(() => {})
+    await flushPromises()
+    expect(routeName()).toBe('add')
+    expect(wrapper.find('[data-test="retired-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="search-input"]').element.hasAttribute('disabled')).toBe(true)
+    const searchRetry = wrapper.find('.error-text button')
+    expect(searchRetry.element.hasAttribute('disabled')).toBe(true)
+
+    await searchRetry.trigger('click')
+    await new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 50))
+    await flushPromises()
+    expect(api.searchFoods.mock.calls.length).toBe(searches)
+  })
+
+  it.each(['amount', 'new food'] as const)('lets the leave win when it is accepted just as a save finishes (%s)', async (form) => {
+    // A save that finishes reaches this screen a few promise steps after useSave lets its answer
+    // through. A leave accepted in that moment (it asks nothing, the save is done) retires the
+    // screen; from then on the save must not toast or navigate. The leave is tried at each step.
+    for (let steps = 0; steps <= 8; steps++) {
+      if (steps > 0) {
+        wrapper.unmount()
+      }
+      creates = []
+      const answers = createHangs()
+      if (form === 'amount') {
+        await openAmountPanel(FOOD, { foodRoute: 'slow' })
+        await wrapper.find('[data-test="amount-grams"]').setValue('150')
+      } else {
+        await openAddView({ foodRoute: 'slow' })
+        wrapper.findComponent(FoodResultList).vm.$emit('create', 'Syrniki with raisins')
+        await flushPromises()
+        for (const [field, value] of [['kcal', '220'], ['protein', '15'], ['fat', '10'], ['carbs', '18'], ['amount', '150']]) {
+          await wrapper.find(`[data-test="food-${field}"]`).setValue(value)
+        }
+      }
+      await save()
+      expect(creates).toHaveLength(1)
+
+      // Records, in order, when the screen retires and every toast or navigation it starts.
+      const log: string[] = []
+      const view = wrapper.findComponent(AddView).vm as unknown as { retired: boolean }
+      const scope = effectScope()
+      scope.run(() => {
+        watch(() => view.retired, (now) => { if (now) log.push('retired') }, { flush: 'sync' })
+        watch(() => toastMessages().length, (now, before) => { if (now > before) log.push('toast') }, { flush: 'sync' })
+      })
+      const realPush = router.push.bind(router)
+      vi.spyOn(router, 'push').mockImplementation((to) => {
+        log.push('navigate')
+        return realPush(to)
+      })
+
+      answers[0]({ status: 201, data: saved() })
+      for (let i = 0; i < steps; i++) {
+        await Promise.resolve()
+      }
+      const leave = realPush({ name: 'food', params: { id: 12 } })
+      await flushPromises()
+      foodLoads.forEach((load) => load())
+      await leave
+      await flushPromises()
+      scope.stop()
+
+      expect(log, `leave after ${steps} promise steps`).toContain('retired')
+      expect(log.slice(log.indexOf('retired') + 1), `leave after ${steps} promise steps: ${log.join(', ')}`).toEqual([])
+    }
   })
 
   it('shows "Enter a number of grams." when Retry is pressed with an empty amount', async () => {

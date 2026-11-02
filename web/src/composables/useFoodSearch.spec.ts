@@ -106,4 +106,40 @@ describe('useFoodSearch', () => {
     expect(search.mock.calls[0]![0]).toBe('buc')
     scope.stop()
   })
+
+  it('sends nothing more once it is stopped', async () => {
+    // A screen that was left stops its search: the request in flight is cancelled and its answer
+    // ignored, and typing or refresh sends nothing.
+    const { search, pending, signals } = controlledSearch()
+    const scope = effectScope()
+    const s = scope.run(() => useFoodSearch(search))!
+    expect(search).toHaveBeenCalledTimes(1)
+
+    s.stop()
+    expect(signals.get('')!.aborted).toBe(true)
+    pending.get('')!([food(1, 'Kefir 2.5%')])
+    await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
+    await type(s, 'yogurt')
+    await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
+    await s.refresh()
+
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(s.results.value).toEqual([])
+    expect(s.loading.value).toBe(false)
+    scope.stop()
+  })
+
+  it('drops a search that is still waiting for the debounce when it is stopped', async () => {
+    const search = vi.fn(async (_q: string, _limit: number, _signal: AbortSignal) => [] as FoodSearchItem[])
+    const scope = effectScope()
+    const s = scope.run(() => useFoodSearch(search))!
+    await vi.runAllTimersAsync()
+    search.mockClear()
+
+    await type(s, 'kefir')
+    s.stop()
+    await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
+    expect(search).not.toHaveBeenCalled()
+    scope.stop()
+  })
 })

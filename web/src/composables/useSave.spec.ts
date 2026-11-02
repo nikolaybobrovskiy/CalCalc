@@ -187,9 +187,9 @@ describe('useSave', () => {
     expect(save.state.value).toBe('idle')
   })
 
-  it('ignores the answer of a suspended attempt but lets the form save again', async () => {
-    // Leaving a screen suspends its form. If the leave is cancelled the form is still there, so it
-    // must save again — and the abandoned attempt must still change nothing.
+  it('ignores the answer of an older attempt once a newer one has begun', async () => {
+    // The attempt counter: only the newest attempt may change the form, so an older answer that
+    // arrives late changes nothing.
     const answers: ((response: ApiResponse<EntryView>) => void)[] = []
     const create = vi.fn(() => new Promise<ApiResponse<EntryView>>((resolve) => {
       answers.push(resolve)
@@ -197,9 +197,6 @@ describe('useSave', () => {
     const save = useSave({ create, newId: () => ID })
 
     const first = save.saveEntry(form)
-    save.suspend()
-    expect(save.state.value).toBe('idle')
-
     const second = save.saveEntry(form)
     expect(save.state.value).toBe('saving')
 
@@ -231,10 +228,10 @@ describe('useSave', () => {
     expect(save.state.value).toBe('idle')
   })
 
-  it('starts no follow-up PUT when the form is suspended as the answer arrives', async () => {
+  it('starts no follow-up PUT when the form is discarded as the answer arrives', async () => {
     // The 200 says the entry exists with other values, so a PUT would follow. The leave is decided
     // right after the answer arrives; the whole save belongs to the attempt that began it, so the
-    // PUT must not be sent for a form that is on its way out.
+    // PUT must not be sent for a form that was left.
     vi.useRealTimers()
     let answer: (response: ApiResponse<EntryView>) => void = () => {}
     const create = vi.fn(() => new Promise<ApiResponse<EntryView>>((resolve) => {
@@ -245,10 +242,13 @@ describe('useSave', () => {
 
     const done = save.saveEntry({ ...form, grams: 200 })
     answer({ status: 200, data: view() })
-    queueMicrotask(() => save.suspend())
+    queueMicrotask(() => save.discard())
 
     expect(await done).toBeNull()
     expect(update).not.toHaveBeenCalled()
     expect(save.state.value).toBe('idle')
+    // Retired for good: nothing is sent again.
+    expect(await save.saveEntry(form)).toBeNull()
+    expect(create).toHaveBeenCalledOnce()
   })
 })
