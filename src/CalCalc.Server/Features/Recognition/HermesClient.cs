@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CalCalc.Server.Features.Recognition;
 
@@ -62,6 +63,11 @@ public sealed partial class HermesClient(HttpClient http, HermesOptions options,
 {
     public static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(3);
 
+    private static readonly JsonSerializerOptions OmitNulls = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
     /// <summary>
     /// Sends the image and returns the raw answer text. Success needs HTTP 200,
     /// <c>choices[0].finish_reason == "stop"</c>, non-empty <c>choices[0].message.content</c>
@@ -77,6 +83,9 @@ public sealed partial class HermesClient(HttpClient http, HermesOptions options,
         {
             provider = options.Provider,
             model = options.Model,
+            model_options = string.IsNullOrWhiteSpace(options.ReasoningEffort)
+                ? null
+                : new { reasoning_effort = options.ReasoningEffort.Trim() },
             messages = new object[]
             {
                 new { role = "system", content = RecognitionPrompt.System },
@@ -99,7 +108,7 @@ public sealed partial class HermesClient(HttpClient http, HermesOptions options,
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint("v1/chat/completions"))
             {
-                Content = JsonContent.Create(body),
+                Content = JsonContent.Create(body, options: OmitNulls),
             };
             Authorize(request);
 

@@ -113,6 +113,7 @@ for the call only.
 | `Hermes:ApiKey` | empty | The Hermes API server key, sent as `Authorization: Bearer <key>` |
 | `Hermes:Provider` | empty | The provider Hermes uses for the call (for example `openrouter`) |
 | `Hermes:Model` | empty | The model Hermes uses; it must read images |
+| `Hermes:ReasoningEffort` | empty | Optional reasoning effort for the call, for example `medium`; empty uses the Hermes default |
 | `Hermes:TimeoutSeconds` | `60` | How long the app waits for an answer |
 | `Hermes:MaxImageBytes` | `2000000` | Largest photo the server accepts; the phone always shrinks photos to at most 2 MB before sending, whatever this setting says |
 
@@ -131,6 +132,7 @@ service:
 [Environment]::SetEnvironmentVariable('Hermes__ApiKey', '<key>', 'Machine')
 [Environment]::SetEnvironmentVariable('Hermes__Provider', '<provider>', 'Machine')
 [Environment]::SetEnvironmentVariable('Hermes__Model', '<model>', 'Machine')
+[Environment]::SetEnvironmentVariable('Hermes__ReasoningEffort', 'medium', 'Machine')
 Restart-Service CalCalc
 ```
 
@@ -141,6 +143,7 @@ dotnet user-secrets set "Hermes:BaseUrl" "http://127.0.0.1:8642" --project src/C
 dotnet user-secrets set "Hermes:ApiKey" "<key>" --project src/CalCalc.Server
 dotnet user-secrets set "Hermes:Provider" "<provider>" --project src/CalCalc.Server
 dotnet user-secrets set "Hermes:Model" "<model>" --project src/CalCalc.Server
+dotnet user-secrets set "Hermes:ReasoningEffort" "medium" --project src/CalCalc.Server
 ```
 
 The Hermes agent may still use its tools while it reads a label; the app asks it not

@@ -27,6 +27,7 @@ public sealed class RecognitionAppFactory : TestAppFactory
                 ["Hermes:ApiKey"] = ApiKey,
                 ["Hermes:Provider"] = "openrouter",
                 ["Hermes:Model"] = "test-vision-model",
+                ["Hermes:ReasoningEffort"] = "medium",
                 // Short, so the timeout test does not wait a minute.
                 ["Hermes:TimeoutSeconds"] = "2",
                 ["Hermes:MaxImageBytes"] = "50000",
@@ -182,6 +183,7 @@ public sealed class RecognitionEndpointTests : IClassFixture<RecognitionAppFacto
         var root = sent.RootElement;
         Assert.Equal("openrouter", root.GetProperty("provider").GetString());
         Assert.Equal("test-vision-model", root.GetProperty("model").GetString());
+        Assert.Equal("medium", root.GetProperty("model_options").GetProperty("reasoning_effort").GetString());
         Assert.False(root.TryGetProperty("temperature", out _));
         Assert.False(root.TryGetProperty("response_format", out _));
         var messages = root.GetProperty("messages");

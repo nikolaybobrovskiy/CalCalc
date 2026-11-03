@@ -18,6 +18,12 @@ public sealed class HermesOptions
 
     public string? Model { get; init; }
 
+    /// <summary>
+    /// Optional reasoning effort for the call (for example <c>medium</c>), sent as
+    /// <c>model_options.reasoning_effort</c>. When empty, Hermes uses its own default.
+    /// </summary>
+    public string? ReasoningEffort { get; init; }
+
     /// <summary>How long CalCalc waits for an answer. It does not stop the run in Hermes.</summary>
     public int TimeoutSeconds { get; init; } = 60;
 
