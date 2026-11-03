@@ -237,8 +237,25 @@ public static class SyncPush
                 db.SyncOps.Add(new SyncOp { OpId = opId, ArrivedAt = arrivedAt, Result = JsonSerializer.Serialize(result, options) });
             }
 
-            await db.SaveChangesAsync(cancellationToken);
-            db.ChangeTracker.Clear();
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (op.Type == SyncOpType.UpsertFood && DbErrors.IsBarcodeViolation(ex))
+            {
+                // The check before the write missed a parallel write of the same barcode: only this
+                // operation is rejected (SQLite undoes just the failed statement, not the batch).
+                db.ChangeTracker.Clear();
+                var foodUid = op.Food!.Uid!.Value;
+                var foodId = await db.Foods.AsNoTracking().Where(f => f.Uid == foodUid).Select(f => (int?)f.Id).SingleOrDefaultAsync(cancellationToken);
+                return Rejected(opId, await FoodEndpoints.BarcodeRaceErrorsAsync(
+                    db, op.Food.ToFoodInput().NormalizedBarcode, foodId, "food.barcode", cancellationToken));
+            }
+            finally
+            {
+                db.ChangeTracker.Clear();
+            }
+
             return result;
         }
 
@@ -395,6 +412,10 @@ public static class SyncPush
                 }
             }
 
+            // Checked against the database as it is now, after this batch's earlier operations.
+            await FoodEndpoints.CheckBarcodeAsync(
+                db, state.ToFoodInput().NormalizedBarcode, existing?.Id, state.IsArchived, errors, "food.barcode", cancellationToken);
+
             if (errors.HasErrors)
             {
                 return Rejected(opId, errors);
@@ -412,6 +433,7 @@ public static class SyncPush
             food.IsFavorite = state.IsFavorite;
             food.IsArchived = state.IsArchived;
             food.Source = state.Source!.Value;
+            food.Barcode = state.ToFoodInput().NormalizedBarcode;
             food.EditedAt = editedAt;
             food.ArrivedAt = arrivedAt;
 

@@ -1,12 +1,16 @@
 using CalCalc.Server.Data;
+using CalCalc.Server.Features.OpenFoodFacts;
 using CalCalc.Server.Features.Recognition;
 using CalCalc.Server.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
 namespace CalCalc.Server.Features.Health;
 
-/// <summary><c>RecognitionEnabled</c>: the Hermes settings are complete, so the client shows the camera button.</summary>
-public sealed record HealthView(string Status, int ApiVersion, string Database, bool RecognitionEnabled);
+/// <summary>
+/// <c>RecognitionEnabled</c>: the Hermes settings are complete, so the client shows the camera button.
+/// <c>OpenFoodFactsEnabled</c>: the Open Food Facts lookup by barcode is on.
+/// </summary>
+public sealed record HealthView(string Status, int ApiVersion, string Database, bool RecognitionEnabled, bool OpenFoodFactsEnabled);
 
 public static partial class HealthEndpoints
 {
@@ -18,10 +22,10 @@ public static partial class HealthEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapGet("/api/health", async (HttpContext context, HermesOptions hermes) =>
+        app.MapGet("/api/health", async (HttpContext context, HermesOptions hermes, OpenFoodFactsOptions openFoodFacts) =>
         {
             var database = await CheckDatabaseAsync(context.RequestServices, context.RequestAborted);
-            return TypedResults.Ok(new HealthView("ok", ApiVersion.Current, database, hermes.Enabled));
+            return TypedResults.Ok(new HealthView("ok", ApiVersion.Current, database, hermes.Enabled, openFoodFacts.IsOn));
         });
 
         return app;

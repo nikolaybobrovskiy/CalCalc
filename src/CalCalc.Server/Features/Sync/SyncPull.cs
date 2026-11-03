@@ -143,7 +143,8 @@ public static class SyncPull
             food.LastUsedAt is { } lastUsed ? Utc(lastUsed) : null,
             food.IsArchived,
             Utc(food.EditedAt),
-            food.Portions.OrderBy(p => p.Id).Select(p => new PortionSync(p.Uid, p.Name, p.Grams)).ToList());
+            food.Portions.OrderBy(p => p.Id).Select(p => new PortionSync(p.Uid, p.Name, p.Grams)).ToList(),
+            food.Barcode);
     }
 
     public static EntrySync ToSync(Entry entry)

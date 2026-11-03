@@ -10,6 +10,9 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
     private const int Precision = 18;
     private const int Scale = 1;
 
+    /// <summary>The partial unique index on <c>Foods.Barcode</c> (foods that are not archived).</summary>
+    public const string BarcodeIndexName = "IX_Foods_Barcode";
+
     public DbSet<Food> Foods => Set<Food>();
 
     public DbSet<Manufacturer> Manufacturers => Set<Manufacturer>();
@@ -53,6 +56,12 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
             food.HasIndex(f => f.SearchName);
             food.HasIndex(f => f.Uid).IsUnique();
             food.HasIndex(f => f.ChangeSeq);
+            food.Property(f => f.Barcode).HasMaxLength(Barcode.MaxLength);
+            // A safety net under the write checks: two foods that are not archived can't share a barcode.
+            food.HasIndex(f => f.Barcode)
+                .IsUnique()
+                .HasDatabaseName(BarcodeIndexName)
+                .HasFilter("\"Barcode\" IS NOT NULL AND \"IsArchived\" = 0");
             ChangeSeqByTrigger(food.Property(f => f.ChangeSeq));
             food.HasOne(f => f.Manufacturer)
                 .WithMany()

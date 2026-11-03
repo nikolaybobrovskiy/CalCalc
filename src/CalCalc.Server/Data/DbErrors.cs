@@ -21,4 +21,20 @@ public static class DbErrors
             SqliteExtendedErrorCode: SqliteConstraintPrimaryKey or SqliteConstraintUnique,
         };
     }
+
+    /// <summary>
+    /// True when the save failed on the barcode index (<c>IX_Foods_Barcode</c>): SQLite names the
+    /// column, <c>Foods.Barcode</c>, in the message.
+    /// </summary>
+    public static bool IsBarcodeViolation(DbUpdateException exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        return exception.InnerException is SqliteException
+        {
+            SqliteErrorCode: SqliteConstraint,
+            SqliteExtendedErrorCode: SqliteConstraintUnique,
+        } sqlite
+            && sqlite.Message.Contains("Foods.Barcode", StringComparison.Ordinal);
+    }
 }

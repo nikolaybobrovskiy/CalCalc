@@ -26,7 +26,7 @@ public sealed record ManufacturerSync(Guid Uid, string Name, bool IsArchived, Da
 
 public sealed record PortionSync(Guid Uid, string Name, decimal Grams);
 
-/// <summary>A food with its portions. <c>UseCount</c> and <c>LastUsedAt</c> are kept by the server.</summary>
+/// <summary>A food with its portions and barcode. <c>UseCount</c> and <c>LastUsedAt</c> are kept by the server.</summary>
 public sealed record FoodSync(
     Guid Uid,
     string Name,
@@ -43,7 +43,8 @@ public sealed record FoodSync(
     DateTime? LastUsedAt,
     bool IsArchived,
     DateTime EditedAt,
-    IReadOnlyList<PortionSync> Portions);
+    IReadOnlyList<PortionSync> Portions,
+    string? Barcode);
 
 /// <summary>
 /// An entry with the same values as <see cref="EntryView"/>, the food by <c>Uid</c>, and its times.
@@ -125,7 +126,10 @@ public sealed record ManufacturerState(Guid? Uid, string? Name, bool IsArchived)
 
 public sealed record PortionState(Guid? Uid, string? Name, decimal? Grams);
 
-/// <summary>The whole state of a food after the change, including favourite, archive and portions.</summary>
+/// <summary>
+/// The whole state of a food after the change, including favourite, archive, portions and barcode.
+/// A missing <c>barcode</c> is read as null, which clears it.
+/// </summary>
 public sealed record FoodState(
     Guid? Uid,
     string? Name,
@@ -139,7 +143,8 @@ public sealed record FoodState(
     bool IsFavorite,
     bool IsArchived,
     FoodSource? Source,
-    IReadOnlyList<PortionState?>? Portions)
+    IReadOnlyList<PortionState?>? Portions,
+    string? Barcode = null)
 {
     /// <summary>The same values as a <see cref="FoodInput"/>, so the item 16a food rules apply unchanged.</summary>
     public FoodInput ToFoodInput() => new(
@@ -153,7 +158,8 @@ public sealed record FoodState(
         StandardPortionGrams,
         IsFavorite,
         Source,
-        Portions?.Select(p => p is null ? null! : new PortionDto(null, p.Name, p.Grams)).ToList());
+        Portions?.Select(p => p is null ? null! : new PortionDto(null, p.Name, p.Grams)).ToList(),
+        Barcode);
 }
 
 /// <summary>

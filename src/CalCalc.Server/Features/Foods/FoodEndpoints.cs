@@ -45,6 +45,7 @@ public static class FoodEndpoints
             input!.Validate(errors);
             await CheckManufacturerAsync(db, input.ManufacturerId, null, errors, "manufacturerId", context.RequestAborted);
             CheckPortionIds(null, input, errors, "");
+            await CheckBarcodeAsync(db, input.NormalizedBarcode, null, isArchived: false, errors, "barcode", context.RequestAborted);
             if (errors.HasErrors)
             {
                 return ApiErrors.Validation(errors);
@@ -53,7 +54,10 @@ public static class FoodEndpoints
             var food = new Food();
             Apply(food, input);
             db.Foods.Add(food);
-            await db.SaveChangesAsync(context.RequestAborted);
+            if (await SaveCatchingBarcodeAsync(db, food, "barcode", context.RequestAborted) is { } raced)
+            {
+                return raced;
+            }
 
             var created = await LoadAsync(db, food.Id, context.RequestAborted);
             return TypedResults.Created($"/api/foods/{food.Id}", FoodMapping.ToView(created!));
@@ -77,6 +81,7 @@ public static class FoodEndpoints
             input!.Validate(errors);
             await CheckManufacturerAsync(db, input.ManufacturerId, food.ManufacturerId, errors, "manufacturerId", context.RequestAborted);
             CheckPortionIds(food, input, errors, "");
+            await CheckBarcodeAsync(db, input.NormalizedBarcode, food.Id, food.IsArchived, errors, "barcode", context.RequestAborted);
             if (errors.HasErrors)
             {
                 return ApiErrors.Validation(errors);
@@ -84,7 +89,10 @@ public static class FoodEndpoints
 
             // Entries keep their own snapshots; nothing here touches them.
             Apply(food, input);
-            await db.SaveChangesAsync(context.RequestAborted);
+            if (await SaveCatchingBarcodeAsync(db, food, "barcode", context.RequestAborted) is { } raced)
+            {
+                return raced;
+            }
 
             var updated = await LoadAsync(db, id, context.RequestAborted);
             return TypedResults.Ok(FoodMapping.ToView(updated!));
@@ -144,6 +152,7 @@ public static class FoodEndpoints
         food.StandardPortionGrams = input.StandardPortionGrams;
         food.IsFavorite = input.IsFavorite;
         food.Source = input.Source!.Value;
+        food.Barcode = input.NormalizedBarcode;
 
         var portions = input.Portions ?? [];
         var keptIds = portions.Where(p => p.Id is not null).Select(p => p.Id!.Value).ToHashSet();
@@ -185,6 +194,75 @@ public static class FoodEndpoints
 
     public static Microsoft.AspNetCore.Http.HttpResults.ProblemHttpResult FoodNotFound(int id) =>
         ApiErrors.NotFound($"Food {id} does not exist.");
+
+    /// <summary>
+    /// The barcode rule that needs the database: a food that is not archived after the write may
+    /// not carry a barcode that another food that is not archived has. <paramref name="foodId"/> is
+    /// the food being written (null for a new one). The message names the other food.
+    /// </summary>
+    public static async Task CheckBarcodeAsync(
+        CalCalcDbContext db, string? barcode, int? foodId, bool isArchived, ValidationErrors errors, string key, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(errors);
+
+        if (barcode is null || isArchived)
+        {
+            return;
+        }
+
+        var other = await db.Foods.AsNoTracking()
+            .Where(f => f.Barcode == barcode && !f.IsArchived && f.Id != foodId)
+            .Select(f => new { f.Name, Manufacturer = f.Manufacturer == null ? null : f.Manufacturer.Name })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (other is not null)
+        {
+            errors.Add(key, BarcodeTakenMessage(other.Name, other.Manufacturer));
+        }
+    }
+
+    /// <summary>"&lt;Food · Manufacturer&gt; already has this barcode" (just the food name when it has no manufacturer).</summary>
+    public static string BarcodeTakenMessage(string foodName, string? manufacturerName) =>
+        (manufacturerName is null ? foodName : $"{foodName} · {manufacturerName}") + " already has this barcode";
+
+    /// <summary>
+    /// The field error for a barcode unique-index violation that the check before the write missed
+    /// (a parallel write took the code in between). Names the food that has it now when it can.
+    /// </summary>
+    public static async Task<ValidationErrors> BarcodeRaceErrorsAsync(
+        CalCalcDbContext db, string? barcode, int? foodId, string key, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        var errors = new ValidationErrors();
+        await CheckBarcodeAsync(db, barcode, foodId, isArchived: false, errors, key, cancellationToken);
+        if (!errors.HasErrors)
+        {
+            errors.Add(key, "Another food already has this barcode");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// Saves; a barcode unique-index violation becomes the same field error as the check before
+    /// the write. Returns null when saved.
+    /// </summary>
+    private static async Task<IResult?> SaveCatchingBarcodeAsync(CalCalcDbContext db, Food food, string key, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            return null;
+        }
+        catch (DbUpdateException ex) when (DbErrors.IsBarcodeViolation(ex))
+        {
+            var barcode = food.Barcode;
+            int? foodId = food.Id > 0 ? food.Id : null;
+            db.ChangeTracker.Clear();
+            return ApiErrors.Validation(await BarcodeRaceErrorsAsync(db, barcode, foodId, key, cancellationToken));
+        }
+    }
 
     private static Task<Food?> LoadAsync(CalCalcDbContext db, int id, CancellationToken cancellationToken) =>
         db.Foods.AsNoTracking()

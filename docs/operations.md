@@ -17,6 +17,7 @@ development (`dotnet run`), not by the installed service.
 | `Backup:Keep` | `30` | Number of daily backup copies kept |
 | `Serilog:MinimumLevel` | `Information` | Log levels |
 | `Hermes:BaseUrl`, `Hermes:ApiKey`, `Hermes:Provider`, `Hermes:Model` | empty | Label photos through Hermes; see [Label photos (Hermes)](#label-photos-hermes) |
+| `OpenFoodFacts:Enabled`, `OpenFoodFacts:ContactEmail` | `true`, empty | Barcode lookup in Open Food Facts; see [Barcodes and Open Food Facts](#barcodes-and-open-food-facts) |
 
 A relative `Storage:DataFolder` or `Backup:Folder` is resolved against the install
 folder, not the working directory (a Windows service starts in `System32`). For the
@@ -192,6 +193,77 @@ The app finds matching foods on the device, by the label's name and manufacturer
 it also sees foods that are not synced yet. The server's own answer lists its matches
 too (for curl and tests); the app does not use them.
 
+## Barcodes and Open Food Facts
+
+A food can carry the barcode printed on its package (EAN-13, EAN-8, UPC-A or UPC-E; a
+UPC-A code is stored as 13 digits with a leading `0`). Two foods that are not archived
+can't have the same barcode. Scanning a code, or typing its digits in the search field,
+finds the user's own food first; when there is none, the app can ask Open Food Facts
+through the server (`GET /api/barcodes/{barcode}/openfoodfacts`). A product found there
+only fills the new-food form; nothing is saved until you check the values and save.
+
+### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `OpenFoodFacts:Enabled` | `true` | Set to `false` to turn the lookup off |
+| `OpenFoodFacts:BaseUrl` | `https://world.openfoodfacts.org` | Open Food Facts address; the server calls `{BaseUrl}/api/v2/product/{barcode}` |
+| `OpenFoodFacts:ContactEmail` | empty | Your contact, sent in the `User-Agent` as `CalCalc/<version> (<contact>)` |
+| `OpenFoodFacts:TimeoutSeconds` | `8` | How long the server waits for Open Food Facts |
+
+Open Food Facts needs no key, but it asks every app to name itself and give a contact in
+the `User-Agent`, and it may block requests without one. Without `ContactEmail` the server
+sends `CalCalc/<version> (personal food log)` and logs a warning at startup. Keep the
+address out of the repository: set it as an environment variable for the service, then
+restart it (elevated PowerShell):
+
+```powershell
+[Environment]::SetEnvironmentVariable('OpenFoodFacts__ContactEmail', '<your e-mail>', 'Machine')
+Restart-Service CalCalc
+```
+
+For development, use user secrets from the repository root:
+
+```
+dotnet user-secrets set "OpenFoodFacts:ContactEmail" "<your e-mail>" --project src/CalCalc.Server
+```
+
+A `BaseUrl` that is not an absolute `http://` or `https://` address, or a
+`TimeoutSeconds` that is not above zero, turns the lookup off with a warning at startup.
+`GET /api/health` shows `"openFoodFactsEnabled": true` when the lookup is on. To turn it
+off, set `OpenFoodFacts__Enabled` to `false` and restart; own-food barcode lookups keep
+working.
+
+The only thing sent to Open Food Facts is the barcode. The lookup writes nothing to the
+database, and its log line has only the correlation id, the duration and the category,
+not the barcode or the product.
+
+### Rate limits
+
+Open Food Facts allows 15 product reads per minute from one IP address, and going over
+can get the address banned. The server makes at most 10 calls in any 60 seconds (counted
+over the last 60 seconds, not per clock minute); one more answers `rate_limited` without
+calling Open Food Facts. Typing digits in the search never calls Open Food Facts by
+itself; only the explicit lookup does.
+
+### Errors
+
+| Category | HTTP | Meaning |
+|---|---|---|
+| — | 400 | The code is not a valid barcode (an error on `barcode`); nothing is sent |
+| `not_found` | 404 | Open Food Facts doesn't have the product; create the food by hand |
+| `disabled` | 404 | The lookup is turned off (`Enabled` is false or the settings aren't usable) |
+| `rate_limited` | 429 | Over the server's own limit of 10 per minute, or Open Food Facts answered 429; try again in a minute |
+| `unreachable` | 502 | Open Food Facts could not be reached (no internet, DNS) |
+| `upstream_error` | 502 | Open Food Facts answered with another error |
+| `invalid_response` | 502 | Open Food Facts answered, but not with JSON |
+| `timeout` | 504 | No answer within `TimeoutSeconds` |
+
+A found product answers `200` with a proposal: name, manufacturer (the first brand) and
+the values per 100 g. Open Food Facts gives drinks per 100 ml; CalCalc stores per 100 g
+only, so when the product's unit is millilitres or unknown the values are left empty and
+the form asks for them from the package.
+
 ## Logs
 
 Logs are written to `<DataFolder>\logs\calcalc-<yyyyMMdd>.log`, one file per day,
@@ -227,7 +299,7 @@ sc.exe start CalCalc
 
 The service account must be able to write to the data and backup folders. Check it
 with `curl http://127.0.0.1:5180/api/health`; a working server answers
-`{"status":"ok","apiVersion":4,"database":"ok","recognitionEnabled":false}`
+`{"status":"ok","apiVersion":5,"database":"ok","recognitionEnabled":false,"openFoodFactsEnabled":true}`
 (`true` once the Hermes settings are filled).
 
 Other service commands (elevated PowerShell):

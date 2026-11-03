@@ -4,11 +4,13 @@ using CalCalc.Server.Features.Entries;
 using CalCalc.Server.Features.Foods;
 using CalCalc.Server.Features.Health;
 using CalCalc.Server.Features.Manufacturers;
+using CalCalc.Server.Features.OpenFoodFacts;
 using CalCalc.Server.Features.Recognition;
 using CalCalc.Server.Features.Sync;
 using CalCalc.Server.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Serilog;
 
@@ -85,6 +87,14 @@ builder.Services.AddHostedService<HermesStartupCheck>();
 builder.Services.AddSingleton<RecognitionGate>();
 builder.Services.AddHttpClient<HermesClient>(http => http.Timeout = Timeout.InfiniteTimeSpan);
 
+// Open Food Facts lookup by barcode. On by default; a BaseUrl that isn't usable turns it off and
+// a missing ContactEmail only logs a warning at startup. Each call sets its own timeout.
+builder.Services.AddSingleton(sp => OpenFoodFactsOptions.FromConfiguration(sp.GetRequiredService<IConfiguration>()));
+builder.Services.AddHostedService<OpenFoodFactsStartupCheck>();
+builder.Services.TryAddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<OpenFoodFactsRateLimit>();
+builder.Services.AddHttpClient<OpenFoodFactsClient>(http => http.Timeout = Timeout.InfiniteTimeSpan);
+
 var app = builder.Build();
 
 app.UseExceptionHandler();
@@ -102,6 +112,7 @@ app.MapEntryEndpoints();
 app.MapDayEndpoints();
 app.MapSyncEndpoints();
 app.MapRecognitionEndpoints();
+app.MapOpenFoodFactsEndpoints();
 
 // Front-end routes fall back to index.html; unknown /api paths stay 404. Paths that
 // look like files (sw.js, assets) are left to the static files middleware, so a

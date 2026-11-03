@@ -275,4 +275,64 @@ public sealed class MigrationTests : IDisposable
             Assert.Equal(after[0].ChangeSeq, (await db.SyncCounters.AsNoTracking().SingleAsync()).Value);
         }
     }
+
+    [Fact]
+    public async Task BarcodesMigrationKeepsFoodsWithNullBarcodesAndTheirChangeNumbers()
+    {
+        var file = Path.Combine(_folder, "calcalc.db");
+
+        await using (var db = CreateContext(file))
+        {
+            await db.Database.MigrateAsync("OfflineSync");
+            await using var connection = (SqliteConnection)db.Database.GetDbConnection();
+            await connection.OpenAsync();
+            var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO Foods (Uid, EditedAt, ArrivedAt, Name, SearchName, ManufacturerId, IsFavorite, Basis, Kcal, Protein, Fat,
+                    Carbs, StandardPortionGrams, Source, UseCount, LastUsedAt, IsArchived, CreatedAt, UpdatedAt)
+                VALUES ('8B0E3C1A-2F4D-4E6B-9A7C-1D2E3F4A5B6C', '2026-11-02 08:00:00', '2026-11-02 08:00:00', 'Kefir 2.5%', 'kefir 2.5%',
+                    NULL, 1, 'Per100g', 53, 2.9, 2.5, 4, NULL, 'Manual', 3, '2026-11-02 08:00:00', 0,
+                    '2026-11-01 08:00:00', '2026-11-02 08:00:00');
+                INSERT INTO Foods (Uid, EditedAt, ArrivedAt, Name, SearchName, ManufacturerId, IsFavorite, Basis, Kcal, Protein, Fat,
+                    Carbs, StandardPortionGrams, Source, UseCount, LastUsedAt, IsArchived, CreatedAt, UpdatedAt)
+                VALUES ('1C2D3E4F-5A6B-4C7D-8E9F-0A1B2C3D4E5F', '2026-11-02 09:00:00', '2026-11-02 09:00:00', 'Rye bread', 'rye bread',
+                    NULL, 0, 'Per100g', 210, 6.5, 1.2, 41, NULL, 'Label', 0, NULL, 1,
+                    '2026-11-01 09:00:00', '2026-11-02 09:00:00');
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        List<(string Name, long ChangeSeq)> before;
+        long counterBefore;
+        await using (var db = CreateContext(file))
+        {
+            before = (await db.Database.SqlQueryRaw<SeqRow>("SELECT Name, ChangeSeq FROM Foods ORDER BY Id").ToListAsync())
+                .Select(r => (r.Name, r.ChangeSeq)).ToList();
+            counterBefore = await db.Database.SqlQueryRaw<long>("SELECT Value AS \"Value\" FROM SyncCounters").SingleAsync();
+        }
+
+        await using (var db = CreateContext(file))
+        {
+            await db.Database.MigrateAsync();
+
+            var foods = await db.Foods.AsNoTracking().OrderBy(f => f.Id).ToListAsync();
+            Assert.All(foods, f => Assert.Null(f.Barcode));
+            Assert.Equal(before, foods.Select(f => (f.Name, f.ChangeSeq)));
+            Assert.Equal(counterBefore, (await db.SyncCounters.AsNoTracking().SingleAsync()).Value);
+            Assert.Equal(53m, foods[0].Kcal);
+            Assert.Equal(3, foods[0].UseCount);
+            Assert.True(foods[0].IsFavorite);
+            Assert.True(foods[1].IsArchived);
+            Assert.Equal(FoodSource.Label, foods[1].Source);
+
+            // The new column takes part in sync: a barcode change gets a new change number.
+            var kefir = await db.Foods.SingleAsync(f => f.Name == "Kefir 2.5%");
+            kefir.Barcode = "4600605012345";
+            await db.SaveChangesAsync();
+            var changed = await db.Foods.AsNoTracking().SingleAsync(f => f.Name == "Kefir 2.5%");
+            Assert.True(changed.ChangeSeq > counterBefore);
+        }
+    }
+
+    private sealed record SeqRow(string Name, long ChangeSeq);
 }

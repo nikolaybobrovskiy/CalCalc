@@ -16,12 +16,12 @@ public sealed class ApiVersionTests(TestAppFactory factory) : IClassFixture<Test
     {
         using var client = factory.CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Get, ApiPath);
-        request.Headers.Add(ApiVersion.HeaderName, "3");
+        request.Headers.Add(ApiVersion.HeaderName, "4");
 
         using var response = await client.SendAsync(request);
 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Equal("4", Assert.Single(response.Headers.GetValues(ApiVersion.HeaderName)));
+        Assert.Equal("5", Assert.Single(response.Headers.GetValues(ApiVersion.HeaderName)));
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.True(body.RootElement.GetProperty("reload").GetBoolean());
     }
@@ -34,7 +34,7 @@ public sealed class ApiVersionTests(TestAppFactory factory) : IClassFixture<Test
         using var response = await client.GetAsync(new Uri(ApiPath, UriKind.Relative));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("4", Assert.Single(response.Headers.GetValues(ApiVersion.HeaderName)));
+        Assert.Equal("5", Assert.Single(response.Headers.GetValues(ApiVersion.HeaderName)));
     }
 
     [Fact]
@@ -42,7 +42,7 @@ public sealed class ApiVersionTests(TestAppFactory factory) : IClassFixture<Test
     {
         using var client = factory.CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Get, ApiPath);
-        request.Headers.Add(ApiVersion.HeaderName, "4");
+        request.Headers.Add(ApiVersion.HeaderName, "5");
 
         using var response = await client.SendAsync(request);
 
@@ -54,7 +54,7 @@ public sealed class ApiVersionTests(TestAppFactory factory) : IClassFixture<Test
     {
         using var client = factory.CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/health");
-        request.Headers.Add(ApiVersion.HeaderName, "3");
+        request.Headers.Add(ApiVersion.HeaderName, "4");
 
         using var response = await client.SendAsync(request);
 
@@ -62,8 +62,9 @@ public sealed class ApiVersionTests(TestAppFactory factory) : IClassFixture<Test
         Assert.False(response.Headers.Contains(ApiVersion.HeaderName));
         var health = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("ok", health.GetProperty("status").GetString());
-        Assert.Equal(4, health.GetProperty("apiVersion").GetInt32());
+        Assert.Equal(5, health.GetProperty("apiVersion").GetInt32());
         Assert.Equal("ok", health.GetProperty("database").GetString());
+        Assert.True(health.GetProperty("openFoodFactsEnabled").GetBoolean());
     }
 
     [Fact]

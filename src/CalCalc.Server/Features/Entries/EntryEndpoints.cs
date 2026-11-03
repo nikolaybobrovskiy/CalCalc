@@ -70,6 +70,7 @@ public static class EntryEndpoints
         {
             await FoodEndpoints.CheckManufacturerAsync(db, newFood.ManufacturerId, null, errors, "newFood.manufacturerId", cancellationToken);
             FoodEndpoints.CheckPortionIds(null, newFood, errors, "newFood.");
+            await FoodEndpoints.CheckBarcodeAsync(db, newFood.NormalizedBarcode, null, isArchived: false, errors, "newFood.barcode", cancellationToken);
             if (!errors.HasErrors)
             {
                 food = new Food();
@@ -84,6 +85,13 @@ public static class EntryEndpoints
 
         if (errors.HasErrors)
         {
+            if (errors.Contains("newFood.barcode") && await ExistingAnswerAsync(db, input.Id, cancellationToken) is { } stored)
+            {
+                // A parallel request with the same id stored this entry and its food (with the
+                // barcode) after the check at the top; answer as for a repeated request.
+                return stored;
+            }
+
             return ApiErrors.Validation(errors);
         }
 
@@ -136,6 +144,20 @@ public static class EntryEndpoints
                 }
 
                 await transaction.CommitAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (DbErrors.IsBarcodeViolation(ex))
+            {
+                // A parallel write gave the barcode to another food after the check above.
+                await transaction.RollbackAsync(cancellationToken);
+                db.ChangeTracker.Clear();
+                if (await ExistingAnswerAsync(db, entry.Id, cancellationToken) is { } stored)
+                {
+                    // That write was a parallel request with the same id: answer as for a repeat.
+                    return stored;
+                }
+
+                return ApiErrors.Validation(
+                    await FoodEndpoints.BarcodeRaceErrorsAsync(db, food.Barcode, null, "newFood.barcode", cancellationToken));
             }
             catch (DbUpdateException ex) when (DbErrors.IsUniqueViolation(ex))
             {
@@ -319,6 +341,25 @@ public static class EntryEndpoints
     /// <summary>True when the id belongs to a deleted entry (a tombstone).</summary>
     private static Task<bool> IsDeletedAsync(CalCalcDbContext db, Guid id, CancellationToken cancellationToken) =>
         db.Entries.IgnoreQueryFilters().AnyAsync(e => e.Id == id && e.DeletedAt != null, cancellationToken);
+
+    /// <summary>
+    /// The answer for an entry id that is stored by now: <c>200</c> with the entry, or the deleted
+    /// answer for a tombstone; null when the id is unknown.
+    /// </summary>
+    private static async Task<IResult?> ExistingAnswerAsync(CalCalcDbContext db, Guid? id, CancellationToken cancellationToken)
+    {
+        if (id is not { } entryId || entryId == Guid.Empty)
+        {
+            return null;
+        }
+
+        if (await LoadViewAsync(db, entryId, cancellationToken) is { } existing)
+        {
+            return TypedResults.Ok(existing);
+        }
+
+        return await IsDeletedAsync(db, entryId, cancellationToken) ? EntryDeleted(entryId) : null;
+    }
 
     /// <summary>A create with the id of a deleted entry: a delete wins, so the entry does not come back.</summary>
     private static Microsoft.AspNetCore.Http.HttpResults.ProblemHttpResult EntryDeleted(Guid id) =>

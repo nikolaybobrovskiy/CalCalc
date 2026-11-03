@@ -46,6 +46,12 @@ public class Food
 
     public FoodSource Source { get; set; }
 
+    /// <summary>
+    /// Optional product barcode, normalised by <c>Barcode.Normalize</c> (8 or 13 digits). At most one
+    /// per food; unique among foods that are not archived.
+    /// </summary>
+    public string? Barcode { get; set; }
+
     /// <summary>Number of logged entries; used for ranking.</summary>
     public int UseCount { get; set; }
 

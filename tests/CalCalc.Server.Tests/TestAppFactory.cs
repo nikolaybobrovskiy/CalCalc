@@ -1,4 +1,5 @@
 using CalCalc.Server.Infrastructure;
+using CalCalc.Server.Features.OpenFoodFacts;
 using CalCalc.Server.Features.Recognition;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -40,6 +41,9 @@ public class TestAppFactory : WebApplicationFactory<Program>
     /// <summary>Answers every call of <see cref="HermesClient"/>; no test reaches a real Hermes server.</summary>
     public FakeHttpMessageHandler Hermes { get; } = new();
 
+    /// <summary>Answers every call of <see cref="OpenFoodFactsClient"/>; no test reaches Open Food Facts.</summary>
+    public FakeHttpMessageHandler OpenFoodFacts { get; } = new();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -58,13 +62,15 @@ public class TestAppFactory : WebApplicationFactory<Program>
 
     /// <summary>
     /// Replaces services that must not run in tests: the daily
-    /// <see cref="DatabaseBackupService"/> is removed, and the primary handler of
-    /// <see cref="HermesClient"/> is replaced with <see cref="Hermes"/>.
+    /// <see cref="DatabaseBackupService"/> is removed, and the primary handlers of
+    /// <see cref="HermesClient"/> and <see cref="OpenFoodFactsClient"/> are replaced with
+    /// <see cref="Hermes"/> and <see cref="OpenFoodFacts"/>.
     /// </summary>
     protected virtual void ConfigureTestServices(IServiceCollection services)
     {
         RemoveHostedService<DatabaseBackupService>(services);
         services.AddHttpClient<HermesClient>().ConfigurePrimaryHttpMessageHandler(() => Hermes);
+        services.AddHttpClient<OpenFoodFactsClient>().ConfigurePrimaryHttpMessageHandler(() => OpenFoodFacts);
     }
 
     /// <summary>Removes a hosted service registration so it does not start in tests.</summary>

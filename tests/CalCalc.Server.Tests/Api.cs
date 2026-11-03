@@ -73,6 +73,31 @@ internal static class Api
         return body.GetProperty("errors").EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
     }
 
+    /// <summary>
+    /// A fresh, valid EAN-13 that looks like a Russian product code (<c>460…</c>), so tests in one
+    /// database don't take each other's barcodes.
+    /// </summary>
+    public static string NewEan13()
+    {
+        var body = "460" + Random.Shared.NextInt64(0, 1_000_000_000).ToString("D9", System.Globalization.CultureInfo.InvariantCulture);
+        var sum = 0;
+        for (var i = 0; i < 12; i++)
+        {
+            sum += (body[i] - '0') * (i % 2 == 0 ? 1 : 3);
+        }
+
+        return body + ((10 - (sum % 10)) % 10).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>The messages of one key of a validation problem response, after checking it is a 400.</summary>
+    public static async Task<string[]> ErrorsAsync(HttpResponseMessage response, string key)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return body.GetProperty("errors").GetProperty(key).EnumerateArray().Select(e => e.GetString()!).ToArray();
+    }
+
     public static int Id(this JsonElement element) => element.GetProperty("id").GetInt32();
 
     public static decimal Dec(this JsonElement element, string name) => element.GetProperty(name).GetDecimal();

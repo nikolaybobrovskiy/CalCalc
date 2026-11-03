@@ -7,7 +7,7 @@ namespace CalCalc.Server.Features.Foods;
 /// <summary>A named amount of a food. <c>Id</c> is null for a new portion.</summary>
 public sealed record PortionDto(int? Id, string? Name, decimal? Grams);
 
-/// <summary>One search result: the food as printed, with its manufacturer (id and name) and portions.</summary>
+/// <summary>One search result: the food as printed, with its manufacturer (id and name), portions and barcode.</summary>
 public sealed record FoodSearchItem(
     int Id,
     string Name,
@@ -20,7 +20,8 @@ public sealed record FoodSearchItem(
     decimal Fat,
     decimal Carbs,
     decimal? StandardPortionGrams,
-    IReadOnlyList<PortionDto> Portions);
+    IReadOnlyList<PortionDto> Portions,
+    string? Barcode);
 
 /// <summary>A food: the <see cref="FoodSearchItem"/> fields plus <c>Source</c> and <c>IsArchived</c>.</summary>
 public sealed record FoodView(
@@ -37,7 +38,8 @@ public sealed record FoodView(
     decimal? StandardPortionGrams,
     IReadOnlyList<PortionDto> Portions,
     FoodSource Source,
-    bool IsArchived);
+    bool IsArchived,
+    string? Barcode);
 
 /// <summary>
 /// Food create and update body. Required values are nullable here so a missing value is
@@ -54,8 +56,12 @@ public sealed record FoodInput(
     decimal? StandardPortionGrams,
     bool IsFavorite,
     FoodSource? Source,
-    IReadOnlyList<PortionDto>? Portions)
+    IReadOnlyList<PortionDto>? Portions,
+    string? Barcode = null)
 {
+    /// <summary>The barcode in its stored form (see <see cref="Domain.Barcode.Normalize"/>); null when none is sent or it is not valid.</summary>
+    public string? NormalizedBarcode => Domain.Barcode.Normalize(Barcode).Code;
+
     /// <summary>
     /// Checks the rules of design item 16a that need no database. Keys are prefixed with
     /// <paramref name="prefix"/> (for example <c>newFood.</c>).
@@ -65,6 +71,11 @@ public sealed record FoodInput(
         ArgumentNullException.ThrowIfNull(errors);
 
         InputRules.Name(errors, prefix + "name", Name, InputRules.MaxFoodNameLength);
+
+        if (Domain.Barcode.Normalize(Barcode).Message is { } barcodeError)
+        {
+            errors.Add(prefix + "barcode", barcodeError);
+        }
 
         // The JSON converter only reads single member names; the value is checked here as
         // well so the rule does not depend on how the input was built.
@@ -293,7 +304,8 @@ public static class FoodMapping
             food.Fat,
             food.Carbs,
             food.StandardPortionGrams,
-            ToPortions(food));
+            ToPortions(food),
+            food.Barcode);
     }
 
     public static FoodView ToView(Food food)
@@ -313,7 +325,8 @@ public static class FoodMapping
             food.StandardPortionGrams,
             ToPortions(food),
             food.Source,
-            food.IsArchived);
+            food.IsArchived,
+            food.Barcode);
     }
 
     private static List<PortionDto> ToPortions(Food food) =>

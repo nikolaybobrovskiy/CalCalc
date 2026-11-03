@@ -5,9 +5,9 @@ using System.Text;
 namespace CalCalc.Server.Tests;
 
 /// <summary>
-/// Stands in for the Hermes server: answers each request with the next scripted reply and
-/// records what was sent. No test talks to a real Hermes server. It keeps no resources, so it
-/// still works if the client factory disposes its handler chain.
+/// Stands in for the Hermes server or Open Food Facts: answers each request with the next scripted
+/// reply and records what was sent. No test talks to a real Hermes server or to Open Food Facts. It
+/// keeps no resources, so it still works if the client factory disposes its handler chain.
 /// </summary>
 public sealed class FakeHttpMessageHandler : HttpMessageHandler
 {
@@ -59,7 +59,13 @@ public sealed class FakeHttpMessageHandler : HttpMessageHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
-        Requests.Enqueue(new RecordedRequest(request.Method, request.RequestUri, request.Headers.Authorization?.ToString(), body));
+        Requests.Enqueue(new RecordedRequest(
+            request.Method,
+            request.RequestUri,
+            request.Headers.Authorization?.ToString(),
+            body,
+            request.Headers.TryGetValues("User-Agent", out var agents) ? string.Join(" ", agents) : null,
+            request.Headers.Accept.ToString()));
 
         if (!_replies.TryDequeue(out var reply))
         {
@@ -73,4 +79,4 @@ public sealed class FakeHttpMessageHandler : HttpMessageHandler
     }
 }
 
-public sealed record RecordedRequest(HttpMethod Method, Uri? Uri, string? Authorization, string Body);
+public sealed record RecordedRequest(HttpMethod Method, Uri? Uri, string? Authorization, string Body, string? UserAgent, string Accept);

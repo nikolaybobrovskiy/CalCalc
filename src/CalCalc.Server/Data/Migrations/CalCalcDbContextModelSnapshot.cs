@@ -138,6 +138,10 @@ namespace CalCalc.Server.Data.Migrations
                     b.Property<DateTime>("ArrivedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Barcode")
+                        .HasMaxLength(13)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Basis")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -207,6 +211,11 @@ namespace CalCalc.Server.Data.Migrations
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Barcode")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Foods_Barcode")
+                        .HasFilter("\"Barcode\" IS NOT NULL AND \"IsArchived\" = 0");
 
                     b.HasIndex("ChangeSeq");
 

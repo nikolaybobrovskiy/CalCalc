@@ -6,4 +6,7 @@ public enum FoodSource
     Manual,
     Label,
     Estimate,
+
+    /// <summary>Prefilled from an Open Food Facts lookup by barcode and confirmed by the user.</summary>
+    OpenFoodFacts,
 }

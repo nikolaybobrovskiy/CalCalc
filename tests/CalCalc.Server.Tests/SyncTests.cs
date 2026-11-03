@@ -814,4 +814,126 @@ public sealed class SyncTests(TestAppFactory factory) : IClassFixture<TestAppFac
         Assert.Equal(entry.GetProperty("id").GetGuid(), pulledEntry.GetProperty("id").GetGuid());
         Assert.Equal(pulledFood.GetProperty("uid").GetGuid(), pulledEntry.GetProperty("foodUid").GetGuid());
     }
+
+    // ---- barcodes -------------------------------------------------------------------------
+
+    private static string? BarcodeOf(JsonElement pull, Guid foodUid) =>
+        Find(pull, "foods", "uid", foodUid)!.Value.GetProperty("barcode").GetString();
+
+    [Fact]
+    public async Task PushedFoodWithABarcodeReachesThePull()
+    {
+        using var client = factory.CreateClient();
+        var since = Counter();
+        var uid = Guid.NewGuid();
+        var code = Api.NewEan13();
+
+        var results = await PushAsync(client, FoodOp(FoodState(uid, "Kefir " + Api.Token(), f =>
+        {
+            f["barcode"] = code;
+            f["source"] = "OpenFoodFacts";
+        }), T0));
+
+        Assert.Equal("Applied", Status(results[0]));
+        var pull = await PullAsync(client, since);
+        Assert.Equal(code, BarcodeOf(pull, uid));
+        Assert.Equal("OpenFoodFacts", Find(pull, "foods", "uid", uid)!.Value.GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task SecondFoodWithTheSameCodeInABatchIsRejectedAndTheRestApplies()
+    {
+        using var client = factory.CreateClient();
+        var code = Api.NewEan13();
+        var firstName = "Yogurt " + Api.Token();
+
+        var results = await PushAsync(
+            client,
+            FoodOp(FoodState(Guid.NewGuid(), firstName, f => f["barcode"] = code), T0),
+            FoodOp(FoodState(Guid.NewGuid(), "Yogurt copy " + Api.Token(), f => f["barcode"] = code), T0.AddMinutes(1)),
+            EntryOp(QuickEntry(Guid.NewGuid(), 210m), T0.AddMinutes(2)));
+
+        Assert.Equal(["Applied", "Rejected", "Applied"], results.Select(Status));
+        Assert.Equal(
+            [$"{firstName} already has this barcode"],
+            results[1].GetProperty("errors").GetProperty("food.barcode").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    [Fact]
+    public async Task ClearingOnOneFoodThenSettingOnAnotherInOneBatchApplies()
+    {
+        using var client = factory.CreateClient();
+        var code = Api.NewEan13();
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var nameA = "Old cottage cheese " + Api.Token();
+        await PushAsync(client, FoodOp(FoodState(a, nameA, f => f["barcode"] = code), T0));
+        var since = Counter();
+
+        var results = await PushAsync(
+            client,
+            FoodOp(FoodState(a, nameA, f => f["barcode"] = null), T0.AddMinutes(1)),
+            FoodOp(FoodState(b, "Cottage cheese 5% " + Api.Token(), f => f["barcode"] = code), T0.AddMinutes(2)));
+
+        Assert.Equal(["Applied", "Applied"], results.Select(Status));
+        var pull = await PullAsync(client, since);
+        Assert.Null(BarcodeOf(pull, a));
+        Assert.Equal(code, BarcodeOf(pull, b));
+    }
+
+    [Fact]
+    public async Task UnarchivingAFoodWhoseBarcodeIsTakenIsRejectedAndTheRestApplies()
+    {
+        using var client = factory.CreateClient();
+        var code = Api.NewEan13();
+        var old = Guid.NewGuid();
+        var oldName = "Muesli " + Api.Token();
+        var takenName = "Muesli new recipe " + Api.Token();
+        await PushAsync(
+            client,
+            FoodOp(FoodState(old, oldName, f => { f["barcode"] = code; f["isArchived"] = true; }), T0),
+            FoodOp(FoodState(Guid.NewGuid(), takenName, f => f["barcode"] = code), T0.AddMinutes(1)));
+
+        var results = await PushAsync(
+            client,
+            FoodOp(FoodState(old, oldName, f => { f["barcode"] = code; f["isArchived"] = false; }), T0.AddMinutes(2)),
+            EntryOp(QuickEntry(Guid.NewGuid(), 380m), T0.AddMinutes(3)));
+
+        Assert.Equal(["Rejected", "Applied"], results.Select(Status));
+        Assert.Equal(
+            [$"{takenName} already has this barcode"],
+            results[0].GetProperty("errors").GetProperty("food.barcode").EnumerateArray().Select(e => e.GetString()));
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
+        Assert.True((await db.Foods.AsNoTracking().SingleAsync(f => f.Uid == old)).IsArchived);
+    }
+
+    [Fact]
+    public async Task OlderBarcodeChangeIsSuperseded()
+    {
+        using var client = factory.CreateClient();
+        var uid = Guid.NewGuid();
+        var name = "Rye bread " + Api.Token();
+        var newer = Api.NewEan13();
+
+        await PushAsync(client, FoodOp(FoodState(uid, name, f => f["barcode"] = newer), T0.AddMinutes(5)));
+        var results = await PushAsync(client, FoodOp(FoodState(uid, name, f => f["barcode"] = Api.NewEan13()), T0));
+
+        Assert.Equal("Superseded", Status(results[0]));
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
+        Assert.Equal(newer, (await db.Foods.AsNoTracking().SingleAsync(f => f.Uid == uid)).Barcode);
+    }
+
+    [Fact]
+    public async Task InvalidBarcodeIsRejectedOnFoodBarcode()
+    {
+        using var client = factory.CreateClient();
+
+        var results = await PushAsync(client, FoodOp(FoodState(Guid.NewGuid(), "Tea " + Api.Token(), f => f["barcode"] = "4600605012346"), T0));
+
+        Assert.Equal("Rejected", Status(results[0]));
+        Assert.True(results[0].GetProperty("errors").TryGetProperty("food.barcode", out _));
+    }
 }

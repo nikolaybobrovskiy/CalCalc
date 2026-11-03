@@ -229,7 +229,7 @@ public sealed partial class StartupBackupTests
         await service.StopAsync(CancellationToken.None);
     }
 
-    [GeneratedRegex(@"^calcalc-premigrate-\d{8}T\d{6}Z-v4-[0-9A-Za-z.+\-_]+\.db$")]
+    [GeneratedRegex(@"^calcalc-premigrate-\d{8}T\d{6}Z-v5-[0-9A-Za-z.+\-_]+\.db$")]
     private static partial Regex PreMigrationName();
 
     /// <summary>A database with data but no migration history, so InitialCreate is pending.</summary>
