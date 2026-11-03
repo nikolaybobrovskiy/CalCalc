@@ -4,6 +4,7 @@ using CalCalc.Server.Features.Entries;
 using CalCalc.Server.Features.Foods;
 using CalCalc.Server.Features.Health;
 using CalCalc.Server.Features.Manufacturers;
+using CalCalc.Server.Features.Recognition;
 using CalCalc.Server.Features.Sync;
 using CalCalc.Server.Infrastructure;
 using Microsoft.Data.Sqlite;
@@ -76,6 +77,14 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 
 builder.Services.AddScoped<FoodSearch>();
 
+// Label recognition through Hermes. Off unless all four Hermes settings are set; a partly
+// filled section only logs a warning at startup. The client has no timeout of its own:
+// each call sets one (Hermes:TimeoutSeconds, or 3 s for the health check).
+builder.Services.AddSingleton(sp => HermesOptions.FromConfiguration(sp.GetRequiredService<IConfiguration>()));
+builder.Services.AddHostedService<HermesStartupCheck>();
+builder.Services.AddSingleton<RecognitionGate>();
+builder.Services.AddHttpClient<HermesClient>(http => http.Timeout = Timeout.InfiniteTimeSpan);
+
 var app = builder.Build();
 
 app.UseExceptionHandler();
@@ -92,6 +101,7 @@ app.MapManufacturerEndpoints();
 app.MapEntryEndpoints();
 app.MapDayEndpoints();
 app.MapSyncEndpoints();
+app.MapRecognitionEndpoints();
 
 // Front-end routes fall back to index.html; unknown /api paths stay 404. Paths that
 // look like files (sw.js, assets) are left to the static files middleware, so a

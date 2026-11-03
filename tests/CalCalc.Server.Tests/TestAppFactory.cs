@@ -1,4 +1,5 @@
 using CalCalc.Server.Infrastructure;
+using CalCalc.Server.Features.Recognition;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -36,6 +37,9 @@ public class TestAppFactory : WebApplicationFactory<Program>
 
     public string BackupFolder => Path.Combine(RootFolder, "backups");
 
+    /// <summary>Answers every call of <see cref="HermesClient"/>; no test reaches a real Hermes server.</summary>
+    public FakeHttpMessageHandler Hermes { get; } = new();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -54,12 +58,13 @@ public class TestAppFactory : WebApplicationFactory<Program>
 
     /// <summary>
     /// Replaces services that must not run in tests: the daily
-    /// <see cref="DatabaseBackupService"/> is removed. M6 adds replacing the primary handler
-    /// of <c>HermesClient</c> with a <c>FakeHttpMessageHandler</c>.
+    /// <see cref="DatabaseBackupService"/> is removed, and the primary handler of
+    /// <see cref="HermesClient"/> is replaced with <see cref="Hermes"/>.
     /// </summary>
     protected virtual void ConfigureTestServices(IServiceCollection services)
     {
         RemoveHostedService<DatabaseBackupService>(services);
+        services.AddHttpClient<HermesClient>().ConfigurePrimaryHttpMessageHandler(() => Hermes);
     }
 
     /// <summary>Removes a hosted service registration so it does not start in tests.</summary>

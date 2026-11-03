@@ -1,24 +1,27 @@
 using CalCalc.Server.Data;
+using CalCalc.Server.Features.Recognition;
 using CalCalc.Server.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
 namespace CalCalc.Server.Features.Health;
 
-public sealed record HealthView(string Status, int ApiVersion, string Database);
+/// <summary><c>RecognitionEnabled</c>: the Hermes settings are complete, so the client shows the camera button.</summary>
+public sealed record HealthView(string Status, int ApiVersion, string Database, bool RecognitionEnabled);
 
 public static partial class HealthEndpoints
 {
     /// <summary>
-    /// <c>GET /api/health</c>: app and database status. Excluded from the API version check.
+    /// <c>GET /api/health</c>: app and database status and whether label recognition is on.
+    /// Excluded from the API version check, like <c>/api/health/hermes</c>.
     /// </summary>
     public static IEndpointRouteBuilder MapHealthEndpoints(this IEndpointRouteBuilder app)
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapGet("/api/health", async (HttpContext context) =>
+        app.MapGet("/api/health", async (HttpContext context, HermesOptions hermes) =>
         {
             var database = await CheckDatabaseAsync(context.RequestServices, context.RequestAborted);
-            return TypedResults.Ok(new HealthView("ok", ApiVersion.Current, database));
+            return TypedResults.Ok(new HealthView("ok", ApiVersion.Current, database, hermes.Enabled));
         });
 
         return app;
