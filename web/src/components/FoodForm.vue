@@ -13,15 +13,11 @@ const props = withDefaults(defineProps<{
   busy?: boolean
   saveLabel?: string
   /**
-   * Locks the food fields (not the amount): while a save runs, and after a save whose
-   * outcome is unknown, when the food may already exist and a later save cannot change it.
-   * The amount is disabled on its own while a save runs (`busy`); after an unknown outcome
-   * it can still change, and the retry sends it.
+   * Locks the food fields (not the amount): while a save runs, or once the screen was left.
+   * The amount is disabled on its own while a save runs (`busy`).
    */
   lockFood?: boolean
-  /** Explains why the food fields are locked; not shown when empty. */
-  lockNotice?: string | null
-}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false, lockNotice: null })
+}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false })
 const emit = defineEmits<{
   save: []
   /** True while the manufacturer picker is creating one or holds text that is not a chosen manufacturer. */
@@ -142,7 +138,6 @@ const NUTRIENTS = [
 
 <template>
   <form class="food-form" novalidate @submit.prevent="submit">
-    <p v-if="lockNotice" class="muted small" data-test="food-locked">{{ lockNotice }}</p>
     <fieldset class="food-fields" :disabled="lockFood">
       <div class="field">
         <label for="food-name">Name</label>

@@ -45,6 +45,57 @@ The phone must open the app over HTTPS (for example a Tailscale Serve `https://`
 Over plain `http://` to another machine the browser does not install the app or run the
 service worker.
 
+## Offline use
+
+Each device keeps its own copy of the data in the browser (IndexedDB): all foods,
+manufacturers and portions, and the entries of the last 30 days. Screens read and write
+this copy, so logging works without a connection. Changes wait on the device and are sent
+when the server can be reached: when the app starts, when the connection comes back, when
+the app comes to the front, after each change while online, every 60 s while changes wait,
+and on "Sync now". Days older than 30 days load from the server and need a connection;
+offline they show "Not available offline".
+
+**Loading the app offline needs a secure context.** The browser runs the service worker
+that keeps the app itself (the app shell) only on `https://` pages or on
+`http://localhost` / `http://127.0.0.1`. On the phone that means the Tailscale HTTPS
+address (Tailscale Serve), for example `https://<pc-name>.<tailnet>.ts.net/`. Open the
+app there while online, then close and reopen it (or reload it) once: the service worker
+installs on the first load and serves the app from the next one. Add the app to the home
+screen from that address. From then on it opens with no connection at all, and its data
+comes from the device.
+
+Over plain `http://` to the PC's LAN address (for example `http://192.168.1.10:5180`)
+there is no service worker: the app does not open without a connection. IndexedDB and
+the waiting changes still work while the page stays open, so a short loss of Wi-Fi does
+not lose input, but a reload while offline shows the browser's error page. The changes
+are still on the device and go out the next time the app is opened online. Each address
+(HTTPS and HTTP, or two hostnames) has its own copy on the device, with its own waiting
+changes; use one address per device.
+
+**The status in the header** shows one of:
+
+| Status | Meaning |
+|---|---|
+| Synced | Online, and every change on this device is on the server |
+| N changes pending | Changes wait on this device; tap to sync now |
+| Syncing… | A sync is running |
+| Offline · N changes pending | The browser reports no connection; changes are kept on the device |
+| Sync error | The last sync failed (for example the PC is off); tap to see the error and "Sync now". With changes waiting it reads "N changes pending · sync error", and a tap syncs now and shows the error. The app tries again after 2 s, 4 s, 8 s … up to every 60 s |
+| N changes not accepted | The server refused a change; tap to see why |
+
+An item with a waiting change has a ↻ mark in the day list and in search; one the server
+did not accept has a red ! mark. The server refuses a change when it no longer fits the
+data, for example an entry for a food that another device archived meanwhile, or a food
+that uses a manufacturer archived elsewhere. Open the item (from its row, or "Fix" in the
+status details) and either correct and save it, which replaces the refused change, or
+tap "Discard change", which puts back the server's version. A change that was overwritten
+by a newer change from another device is not an error: a message says so, and the newer
+change stays.
+
+To start a device over (for example after testing), clear the site data for the app's
+address in the browser settings. Waiting changes on that device are lost, so check that
+the status says "Synced" first.
+
 ## Logs
 
 Logs are written to `<DataFolder>\logs\calcalc-<yyyyMMdd>.log`, one file per day,

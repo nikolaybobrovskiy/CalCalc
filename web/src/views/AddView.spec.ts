@@ -215,119 +215,18 @@ describe('AddView save flow', () => {
     expect(routeName()).toBe('day')
   })
 
-  it('keeps the food locked after a 400 on the follow-up PUT', async () => {
-    // An earlier attempt saved 150 g; the form now says 6000 g, which the PUT rejects.
-    api.createEntry.mockImplementation(async (body: EntryCreate) => {
-      creates.push(structuredClone(body))
-      return { status: 200, data: saved({ grams: 150 }) }
-    })
-    api.updateEntry.mockImplementationOnce(async (id: string, body: EntryUpdate) => {
-      updates.push({ id, body })
-      throw new ApiError('validation', 'One or more validation errors occurred.', 400, { grams: ['Must be more than 0 and at most 5000 g.'] })
-    })
-    await openCreateForm()
-    await wrapper.find('[data-test="food-amount"]').setValue('6000')
-    await save()
-
-    expect(locked()).toBe(true)
-    expect(status()).toBe('Not saved: check the highlighted fields.')
-    expect(hasRetry()).toBe(false)
-    expect(wrapper.text()).toContain('Must be more than 0 and at most 5000 g.')
-
-    // Save again with a corrected amount: the food sent is the first one, the PUT fixes the amount.
-    await wrapper.find('[data-test="food-amount"]').setValue('200')
-    await save()
-    expect(creates[1].newFood).toEqual(creates[0].newFood)
-    expect(updates[1].body).toEqual({ date: DATE, grams: 200, portionFraction: null })
-    expect(routeName()).toBe('day')
-  })
-
-  it('locks the food when no answer came and Retry sends the same food with the same id (uncertain)', async () => {
-    createAnswers(unreachable, created)
-    await openCreateForm()
-    await save()
-
-    expect(locked()).toBe(true)
-    expect(status()).toContain('Server unreachable. Not sure it saved.')
-    expect(wrapper.find('[data-test="food-locked"]').text()).toContain('Not sure the last save went through')
-
-    await retry()
-    expect(creates).toHaveLength(2)
-    expect(creates[1]).toEqual(creates[0])
-    expect(routeName()).toBe('day')
-  })
-
-  it('stays uncertain when the follow-up PUT gets no answer, and Retry repeats POST and PUT', async () => {
-    api.createEntry.mockImplementation(async (body: EntryCreate) => {
-      creates.push(structuredClone(body))
-      return { status: 200, data: saved({ grams: 150 }) }
-    })
-    api.updateEntry.mockImplementationOnce(async (id: string, body: EntryUpdate) => {
-      updates.push({ id, body })
-      throw new ApiError('aborted', 'The request was cancelled.')
-    })
-    await openCreateForm()
-    await wrapper.find('[data-test="food-amount"]').setValue('200')
-    await save()
-
-    expect(locked()).toBe(true)
-    expect(status()).toContain('No answer in time. Not sure it saved.')
-
-    await retry()
-    expect(creates).toHaveLength(2)
-    expect(updates).toHaveLength(2)
-    expect(updates[1].body.grams).toBe(200)
-    expect(routeName()).toBe('day')
-  })
-
-  it('offers Retry after a server error and sends the same food (failed, not validation)', async () => {
+  it('offers Retry after an error that is not a validation error and sends the same food again (failed)', async () => {
     createAnswers(() => Promise.reject(new ApiError('server', 'The server answered 500.', 500)), created)
     await openCreateForm()
     await save()
 
-    expect(locked()).toBe(true)
+    // Nothing was stored, so the food can still be corrected.
+    expect(locked()).toBe(false)
     expect(status()).toContain('Not saved: The server answered 500.')
     expect(hasRetry()).toBe(true)
     await retry()
     expect(creates[1]).toEqual(creates[0])
     expect(routeName()).toBe('day')
-  })
-
-  it('sends the changed amount but the first food on Retry', async () => {
-    createAnswers(unreachable, () => Promise.resolve({ status: 200, data: saved({ grams: 150 }) }))
-    await openCreateForm()
-    await save()
-
-    await wrapper.find('[data-test="food-amount"]').setValue('180')
-    await retry()
-    expect(creates[1].id).toBe(creates[0].id)
-    expect(creates[1].newFood).toEqual(creates[0].newFood)
-    expect(creates[1].grams).toBe(180)
-    // The first attempt had saved 150 g, so the PUT brings the entry to 180 g.
-    expect(updates).toEqual([{ id: creates[0].id, body: { date: DATE, grams: 180, portionFraction: null } }])
-  })
-
-  it('ignores edits to locked food fields', async () => {
-    createAnswers(unreachable, created)
-    await openCreateForm()
-    await save()
-
-    await wrapper.find('[data-test="food-kcal"]').setValue('999')
-    await wrapper.find('[data-test="food-name"]').setValue('Something else')
-    await retry()
-    expect(creates[1].newFood).toEqual(creates[0].newFood)
-    expect(creates[1].newFood?.kcal).toBe(220)
-  })
-
-  it('reports a mismatch without Retry when an earlier attempt saved a different food', async () => {
-    createAnswers(() => Promise.resolve({ status: 200, data: saved({ foodName: 'Syrniki' }) }), created)
-    await openCreateForm()
-    await save()
-
-    expect(locked()).toBe(true)
-    expect(status()).toContain('An earlier attempt already saved this entry')
-    expect(hasRetry()).toBe(false)
-    expect(updates).toHaveLength(0)
   })
 
   it('sends nothing for an empty, zero, negative or invalid amount, on Save and on Retry', async () => {
@@ -360,7 +259,6 @@ describe('AddView save flow', () => {
     await flushPromises()
     expect(confirm).toHaveBeenCalledOnce()
     expect(wrapper.find('form').exists()).toBe(true)
-    expect(locked()).toBe(true)
 
     // Staying keeps the same entry id for the retry.
     await retry()

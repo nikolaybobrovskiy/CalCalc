@@ -11,10 +11,8 @@ export const API_HEADER = 'X-CalCalc-Api'
  *   could not reach the server).
  * - `aborted`: the caller cancelled the request (for example after a timeout).
  * - `reload`: the server runs a different API version; the page is reloading.
- * - `mismatch`: set by useSave when an entry saved by an earlier attempt has a different
- *   food than the form; repeating the request cannot fix it.
  */
-export type ApiErrorKind = 'validation' | 'server' | 'unreachable' | 'aborted' | 'reload' | 'mismatch'
+export type ApiErrorKind = 'validation' | 'server' | 'unreachable' | 'aborted' | 'reload'
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind

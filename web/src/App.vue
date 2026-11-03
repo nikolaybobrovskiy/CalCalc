@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRegisterSW } from 'virtual:pwa-register/vue'
+import ScreenView from '@/components/ScreenView.vue'
+import SyncStatus from '@/components/SyncStatus.vue'
 import { useToasts } from '@/composables/useToasts'
 import { hasUnsavedChanges } from '@/composables/useUnsavedChanges'
+import { appSync } from '@/data/appSync'
 
 const { toasts, dismiss } = useToasts()
 
@@ -19,7 +22,10 @@ const showUpdate = computed(() => needRefresh.value && !hasUnsavedChanges.value)
       <span>New version available</span>
       <button type="button" class="btn btn-small" @click="updateServiceWorker(true)">Reload</button>
     </div>
-    <RouterView />
+    <header class="app-bar">
+      <SyncStatus :engine="appSync" />
+    </header>
+    <ScreenView />
     <div class="toasts" aria-live="polite">
       <button v-for="toast in toasts" :key="toast.id" type="button" class="toast" @click="dismiss(toast.id)">
         {{ toast.message }}
@@ -37,6 +43,13 @@ const showUpdate = computed(() => needRefresh.value && !hasUnsavedChanges.value)
   padding: var(--space-2) var(--space-3);
   background: var(--color-accent-soft);
   border-bottom: 1px solid var(--color-border);
+}
+
+.app-bar {
+  display: flex;
+  justify-content: flex-end;
+  /* viewport-fit=cover: keep the status below the notch / status bar of the phone. */
+  padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-4) 0;
 }
 
 .toasts {

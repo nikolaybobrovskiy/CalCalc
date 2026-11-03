@@ -2,10 +2,14 @@
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FoodForm from '@/components/FoodForm.vue'
+import RejectedNotice from '@/components/RejectedNotice.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError } from '@/api/client'
+import { appSync } from '@/data/appSync'
+import { foodKey } from '@/data/db'
 import { archiveFood, getFood, updateFood } from '@/data/repo'
+import { formErrorsOf, rejectionOf } from '@/data/syncStatus'
 import type { FoodView, ManufacturerView } from '@/api/types'
 import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
@@ -39,7 +43,11 @@ const formBlocked = ref(false)
 const dirty = computed(() => !retired.value && draft.value !== null && (formBlocked.value || JSON.stringify(draft.value) !== original.value))
 useUnsavedChanges(dirty)
 
-const errors = computed(() => ({ ...saver.error.value?.fieldErrors, ...clientErrors.value }))
+/** A change of this food that the server did not accept: saving the food again replaces it. */
+const rejection = computed(() => rejectionOf(appSync.state, foodKey(id.value)))
+const discardingRejected = ref(false)
+
+const errors = computed(() => ({ ...formErrorsOf(rejection.value), ...saver.error.value?.fieldErrors, ...clientErrors.value }))
 
 /**
  * The food's current manufacturer, from its id and name. It may be archived: the server
@@ -111,6 +119,28 @@ async function archive(): Promise<void> {
   }
 }
 
+/** Drops the change the server did not accept; the food goes back to the server's version. */
+async function discardRejected(): Promise<void> {
+  const change = rejection.value
+  if (!change || retired.value || discardingRejected.value) {
+    return
+  }
+  discardingRejected.value = true
+  try {
+    await appSync.discardRejected(change.opId)
+    if (retired.value) {
+      return
+    }
+    // The form shows the dropped change; leaving it is not losing input.
+    original.value = JSON.stringify(draft.value)
+    formBlocked.value = false
+    show('Change discarded')
+    goBack(router)
+  } finally {
+    discardingRejected.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -130,6 +160,7 @@ onMounted(load)
     <p v-else-if="!draft" class="muted">Loading…</p>
 
     <template v-if="draft && food">
+      <RejectedNotice v-if="rejection" :change="rejection" :busy="busy || discardingRejected" @discard="discardRejected" />
       <p v-if="food.isArchived" class="muted">This food is deleted and hidden from search.</p>
       <FoodForm
         v-model="draft"

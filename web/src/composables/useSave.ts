@@ -1,19 +1,24 @@
 import { ref, shallowRef } from 'vue'
 import { ApiError, type ApiResponse } from '@/api/client'
-import { createEntry, updateEntry } from '@/data/repo'
-import type { EntryCreate, EntryUpdate, EntryView, QuickInput } from '@/api/types'
+import { createEntry } from '@/data/repo'
+import type { EntryCreate, EntryView } from '@/api/types'
 import { newUuid } from '@/lib/uuid'
 
 export const SAVE_TIMEOUT_MS = 15_000
 
 /**
+ * The states of a save. A save goes to the device's store (design: Offline sync), so `saved` means
+ * saved on this device; the header's sync status says whether it has reached the server. Only an
+ * entry of a day before the window is saved straight on the server, and only there can a save go
+ * without an answer.
+ *
  * - `idle`: nothing sent yet.
- * - `saving`: a request is running.
- * - `saved`: the server confirmed the save.
- * - `failed`: the server refused (validation or another error answer). Nothing was saved,
- *   unless `entryExists` is true: the entry was created before a follow-up PUT failed.
+ * - `saving`: the save is running.
+ * - `saved`: the save is stored.
+ * - `failed`: the save was refused (validation or another error). Nothing was saved.
  * - `uncertain`: no answer (timeout or network failure); the save may or may not have
- *   happened. Retrying is safe because it reuses the same entry id.
+ *   happened. Retrying is safe: an entry change repeats the same values, and a new entry reuses
+ *   the same entry id.
  */
 export type SaveState = 'idle' | 'saving' | 'saved' | 'failed' | 'uncertain'
 
@@ -24,46 +29,12 @@ export interface SaveOptions {
   timeoutMs?: number
   newId?: () => string
   create?: (body: EntryCreate, signal: AbortSignal) => Promise<ApiResponse<EntryView>>
-  update?: (id: string, body: EntryUpdate, signal: AbortSignal) => Promise<EntryView>
-}
-
-/** True when an existing entry's date or amount differ from the form. */
-export function entryDiffers(entry: EntryView, form: EntryForm): { date: boolean; amount: boolean; food: boolean } {
-  const date = entry.date !== form.date
-  if (form.quick) {
-    // A quick entry has no food; "food" here means the stored entry is not a quick entry at all.
-    return { date, amount: !sameQuick(entry, form.quick), food: entry.kind !== 'Quick' }
-  }
-  const amount = form.portionFraction != null
-    ? entry.portionFraction !== form.portionFraction
-    : entry.grams !== form.grams || entry.portionFraction != null
-  const food = form.foodId != null
-    ? entry.foodId !== form.foodId
-    : form.newFood != null && entry.foodName !== (form.newFood.name ?? '').trim()
-  return { date, amount, food }
-}
-
-/** True when a stored quick entry already has the values and note of the form. */
-function sameQuick(entry: EntryView, quick: QuickInput): boolean {
-  const note = (quick.note ?? '').trim()
-  return entry.kcal === quick.kcal
-    && entry.protein === (quick.protein ?? 0)
-    && entry.fat === (quick.fat ?? 0)
-    && entry.carbs === (quick.carbs ?? 0)
-    && (entry.note ?? '') === note
 }
 
 /**
  * Wraps a create or update call for one form. The entry id is generated once per form
- * (`newUuid()`), so every retry sends the same id and the server creates at most
- * one entry. Each attempt has a 15 s timeout; a timeout or network failure gives
- * `uncertain`. When `POST /api/entries` answers `200` (the entry already existed from an
- * earlier attempt) and its date or amount differ from the current form, a
- * `PUT /api/entries/{id}` with the current values follows, and only then is the state
- * `saved`. `PUT` cannot change an entry's food, so the forms do not let the food change
- * after an attempt whose outcome is unknown (AddView starts a new form for another food and
- * locks the new-food fields while the state is `uncertain`). If the food still differs, the
- * state is `failed` with a `mismatch` error that tells the user how to fix it.
+ * (`newUuid()`), so every retry sends the same id and at most one entry is logged. Each attempt
+ * has a 15 s timeout; a timeout or network failure gives `uncertain`.
  *
  * A form outlives nobody. Once the user has chosen to leave it (or its screen is gone) the
  * caller runs `discard()`, which retires the form for good: the running request is aborted, its
@@ -72,16 +43,10 @@ function sameQuick(entry: EntryView, quick: QuickInput): boolean {
 export function useSave(options: SaveOptions = {}) {
   const timeoutMs = options.timeoutMs ?? SAVE_TIMEOUT_MS
   const create = options.create ?? createEntry
-  const update = options.update ?? updateEntry
   const entryId = (options.newId ?? newUuid)()
 
   const state = ref<SaveState>('idle')
   const error = shallowRef<ApiError | null>(null)
-  /**
-   * True once the server has confirmed that the entry exists (POST answered 200 or 201).
-   * After that, a failed follow-up PUT does not mean "nothing was saved".
-   */
-  const entryExists = ref(false)
   let lastRun: ((mine: number) => Promise<unknown>) | null = null
   /** The request of the running attempt, so leaving can stop waiting for it. */
   let running: AbortController | null = null
@@ -97,7 +62,7 @@ export function useSave(options: SaveOptions = {}) {
   /**
    * Runs one request with its own timeout. `mine` is the attempt this request belongs to: if the
    * form was left or a newer attempt began since, the answer is stale, so nothing that follows it
-   * runs — not a follow-up PUT either.
+   * runs.
    */
   async function attempt<T>(op: (signal: AbortSignal) => Promise<T>, mine: number): Promise<T> {
     if (discarded || mine !== attempts) {
@@ -108,9 +73,8 @@ export function useSave(options: SaveOptions = {}) {
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const result = await op(controller.signal)
-      // The form may have been left while the answer was on its way. Stop here, so what follows
-      // (a follow-up PUT, a saved state) cannot act on a form that is gone or on a leave that
-      // was already decided.
+      // The form may have been left while the answer was on its way. Stop here, so the saved
+      // state cannot act on a form that is gone or on a leave that was already decided.
       if (discarded || mine !== attempts) {
         throw new ApiError('aborted', 'The form was left.')
       }
@@ -153,35 +117,14 @@ export function useSave(options: SaveOptions = {}) {
     }
   }
 
-  /** Creates the entry from the form's current values (POST, then PUT if needed). */
+  /**
+   * Logs the entry from the form's current values. The answer is the entry as stored, also when an
+   * earlier attempt of this form already stored it (the same id is never logged twice).
+   */
   function saveEntry(form: EntryForm): Promise<EntryView | null> {
     const snapshot: EntryForm = structuredClone(form)
-    return track(async (mine) => {
-      const body: EntryCreate = { id: entryId, ...snapshot }
-      const response = await attempt((signal) => create(body, signal), mine)
-      entryExists.value = true
-      if (response.status !== 200) {
-        return response.data
-      }
-      const differs = entryDiffers(response.data, snapshot)
-      if (differs.food) {
-        throw new ApiError('mismatch', 'An earlier attempt already saved this entry with different food details. Delete that entry from the day screen and log it again.', 200)
-      }
-      if (!differs.date && !differs.amount) {
-        return response.data
-      }
-      const change: EntryUpdate = {
-        date: snapshot.date,
-        grams: snapshot.portionFraction != null ? null : snapshot.grams,
-        portionFraction: snapshot.portionFraction,
-      }
-      if (snapshot.quick) {
-        change.quick = snapshot.quick
-      }
-      // The same attempt: if the form was left while the answer was on its way, this throws
-      // instead of sending a PUT for a form nobody is looking at any more.
-      return attempt((signal) => update(entryId, change, signal), mine)
-    })
+    const body: EntryCreate = { id: entryId, ...snapshot }
+    return track(async (mine) => (await attempt((signal) => create(body, signal), mine)).data)
   }
 
   /** Runs any other save call (food or entry update) with the same states and timeout. */
@@ -213,5 +156,5 @@ export function useSave(options: SaveOptions = {}) {
     return error.value?.fieldErrors ?? {}
   }
 
-  return { entryId, state, error, entryExists, saveEntry, run, retry, discard, fieldErrors }
+  return { entryId, state, error, saveEntry, run, retry, discard, fieldErrors }
 }

@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import type { EntryView } from '@/api/types'
+import type { SyncMark as Mark } from '@/data/sync'
 import { formatAmount, portionLabel } from '@/lib/nutrition'
+import SyncMark from './SyncMark.vue'
 
-defineProps<{ entries: EntryView[]; deleting?: string | null }>()
+/** `marks`: the sync mark of an entry, by entry id (see the sync engine's `marks`). */
+defineProps<{ entries: EntryView[]; deleting?: string | null; marks?: Record<string, Mark> }>()
 const emit = defineEmits<{ open: [entry: EntryView]; delete: [entry: EntryView] }>()
 
 const fractionLabel = portionLabel
@@ -24,7 +27,7 @@ function amountText(entry: EntryView): string {
     <li v-for="entry in entries" :key="entry.id" class="entry" data-test="entry-row">
       <button type="button" class="open" @click="emit('open', entry)">
         <span class="name">
-          {{ entry.foodName }}<span v-if="entry.manufacturerName" class="muted"> · {{ entry.manufacturerName }}</span>
+          {{ entry.foodName }}<span v-if="entry.manufacturerName" class="muted"> · {{ entry.manufacturerName }}</span><SyncMark v-if="marks?.[entry.id]" :mark="marks[entry.id]" />
         </span>
         <span class="amount muted">
           {{ amountText(entry) }}<span class="pfc" data-test="entry-pfc" title="Protein, fat, carbs, g">

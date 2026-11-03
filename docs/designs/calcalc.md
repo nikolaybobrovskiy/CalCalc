@@ -322,8 +322,8 @@ to the field in the form.
 ### Offline sync
 
 Each device keeps its own copy of the data and works offline; the server stays
-the source of truth. The device side (IndexedDB store, outbox, when sync runs,
-header status) is built in tasks O2 and O3 and described here when they land.
+the source of truth. The server side comes first, then the device side (its
+store, outbox, when sync runs, conflicts on the device, and the UI states).
 The server side:
 
 *   **Ids.** The server keeps its integer keys internally. Foods,
@@ -453,7 +453,8 @@ The server side:
     /api/entries/{id}` (days before the device's window, online),
     `GET /api/health` and, in stage 2, `POST /api/recognitions` are still
     needed by the app; the other food, manufacturer and entry endpoints stay for
-    curl and tests.
+    curl and tests. They are not removed: the tests of items 30–32 cover them,
+    and their changes reach devices through the pull like any other change.
 *   **Days before the device's window** (device side, O2). The device
     stores only the entries of its 30-day window. An older day loads from
     the server (`GET /api/days/{date}`) each time it is shown and is never
@@ -464,6 +465,90 @@ The server side:
     save states, and is not queued in the outbox. Offline it is refused
     with a message that says so. When the edit moves the entry into the
     window, the sync that follows brings it into the device's store.
+
+The device side:
+
+*   **Store.** IndexedDB database `calcalc` (through `idb`), one per address
+    the app is opened from. Stores: `manufacturers`, `foods` (each with its
+    portions), `entries` (the 30-day window, counted back from the device's
+    today, plus entries outside it whose change still waits; a deleted entry
+    stays as a tombstone so its id can't be logged again), `outbox`,
+    `shadows` and `meta` (the cursor, the window it was pulled for, and the
+    recheck state below). The screens read and write only this store: the
+    day view and totals (item 14 rounding, totals summed at 1 decimal), food
+    search (item 17 order), and the editors. A write checks the item 16a
+    rules as the server does, then stores the change and its outbox operation
+    in one transaction, so a save either keeps both or nothing; there is no
+    request that can go unanswered.
+*   **Outbox.** One record per change, in the order made: `opId`, the item
+    (`entry:<id>`, `food:<uid>`, `manufacturer:<uid>`), the item's name for
+    messages, the operation as pushed (the whole item after the change), and a
+    status, `pending` or `rejected`. The first waiting change of an item keeps
+    the item as it was in `shadows` (the last server copy, or none for an
+    item made on the device). A new food created with its entry queues the
+    food before the entry. A new change of an item replaces that item's
+    rejected change (each operation carries the whole item).
+*   **A sync** pulls every page after the cursor, then pushes the pending
+    operations in batches of 500 in the order made, then pulls once more (the
+    checked pull). One sync runs at a time; one asked for while another runs
+    follows it. A failed sync is tried again after 2 s, 4 s, 8 s … up to 60 s.
+    On an API version mismatch the engine stops and the page reloads (once in
+    30 s). It runs on app start, on the browser `online` event, when the page
+    becomes visible, after each local write while online, every 60 s while
+    online with pending changes, and on "Sync now". The pull covers the
+    window starting 29 days before the device's today; a day that leaves the
+    window is dropped from the store after a pull (unless a change of an
+    entry on it waits).
+*   **Conflicts on the device.** A pulled item with a change waiting keeps
+    the device's copy; the server's copy waits as its shadow. After the push:
+    `Applied` keeps the device's copy until the checked pull brings the
+    server's; `Superseded` puts the shadow in place and shows "Your change to
+    X was replaced by a newer one from another device"; `Deleted` drops the
+    entry and its waiting changes and says "Your change to X was dropped: it
+    was deleted on another device"; `Merged` puts the existing manufacturer's
+    `uid` in place of the device's one in the store and the outbox;
+    `Rejected` keeps the operation as `rejected` (it is not sent again).
+    A stored push answer can be one from an earlier attempt whose answer was
+    lost, which says nothing about changes made since. So when a pull meets a
+    server change of an item whose change waits, the cursor it started from
+    is kept (`recheckFrom`), and the applied changes of each push batch are
+    kept with it (`recheckWatch`), until a checked pull from there succeeds.
+    That pull leaves the device with the server's current copy, and an item
+    whose copy differs from the change sent (or was deleted, or moved before
+    the window) gets the overwrite message once. A superseded or deleted
+    change removes its item from `recheckWatch`, since its message was
+    already shown.
+*   **Rejected changes.** A rejected operation shows a message ("Your change
+    to X was not accepted: …"), a mark on the item, and an entry in the
+    status details. The item keeps the device's copy until the user acts:
+    *Fix* opens the item's editor (an entry's or quick entry's editor for its
+    date, or the food editor), which shows the reason and the server's field
+    errors under the fields (`food.kcal` → kcal, `food.manufacturerUid` →
+    manufacturer, `entry.quick.kcal` → kcal); saving queues a new change that
+    replaces the rejected one. *Discard change* drops the operation and, when
+    no other change of the item waits, puts its shadow back (an item made on
+    the device disappears). A manufacturer or a delete has no editor, so it
+    can only be discarded.
+*   **UI states.** The header shows the sync status, the first that applies:
+    *Offline* (the browser reports no connection, with "· N changes pending"
+    when some wait), *Syncing…*, *Sync error* (the last sync failed; "N
+    changes pending · sync error" when changes wait, and a tap then syncs
+    now and opens the details), *N changes not accepted*, *N changes
+    pending* (a tap syncs now) and *Synced*. A tap on the others opens the
+    details: the status, the last
+    successful sync, the last error, the changes not accepted with Fix and
+    Discard, and "Sync now" (off while offline or while a sync runs). In the
+    day list and the food results an item with a pending change has a ↻ mark
+    and one with a rejected change a red ! mark. A save says "Saved on this
+    device"; whether it reached the server is the header's business. Only
+    the online-only edits of days before the window keep the older states
+    (failed, and uncertain after no answer in 15 s, with Retry).
+*   **App shell.** The service worker caches only the app shell. Browsers run
+    it only in a secure context, so loading the app with no connection needs
+    the HTTPS address (on the phone, Tailscale Serve) or `localhost`. Over
+    plain HTTP on the LAN the store and outbox still work while the page
+    stays open, but the app can't be opened offline (see
+    `docs/operations.md`).
 
 ### Front-end screens
 
@@ -481,9 +566,12 @@ The server side:
     P, F, C, standard portion grams, favourite, named portions. When opened
     from Add, it also has the "amount eaten" field and saves food + entry
     together.
-*   **Save states**: saving, saved, failed (retry with the same entry `Id`),
-    server unreachable. An in-progress form is kept in memory so a failed
-    save doesn't clear it.
+*   **Save states**: saving, saved on this device, failed (the save was
+    refused; retry with the same entry `Id`). The sync status in the header
+    says whether changes reached the server (see Offline sync, UI states).
+    Edits of days before the device's window go straight to the server and
+    also have "server unreachable / no answer" (uncertain). An in-progress
+    form is kept in memory so a failed save doesn't clear it.
 
 ### Photo recognition (stage 2)
 
@@ -717,6 +805,8 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 | **M4 Front end** | 33–45 | CUJ 1–5 work in a desktop browser against `npm run dev` |
 | **M5 Stage 1 release gate** | PWA build, `dotnet publish` with `wwwroot`, `docs/operations.md` | The Stage 1 manual checks in the Verification Plan pass on the phone; Stage 1 is released |
 | **O1 Sync server** (before the M5 check) | 56–59 | Sync specs pass; the older endpoints keep working |
+| **O2 Sync client** (before the M5 check) | 60–61 | Offline create, edit and delete sync back; the overwrite message shows; older days load online only |
+| **O3 Sync UI** (before the M5 check) | 62–63 | Header status, markers and fix-or-discard work in the browser at desktop and phone widths |
 | **M6 Recognition server** | 46–52 | Recognition tests pass with the fake Hermes handler |
 | **M7 Recognition UI** | 53–55 | CUJ 6 works against the real Hermes |
 
@@ -1484,6 +1574,58 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     distinct change numbers, keeps its values, and later changes get higher
     numbers.
 
+### Target Files to Create/Modify — Offline sync, device (O2, O3)
+
+##### 60. `web/src/data/db.ts`, `repo.ts`, `sync.ts`, `appSync.ts`, `changes.ts`, `text.ts`, `validation.ts` (Create); views, composables and `web/src/api/client.ts` (Modify)
+
+*   **Type / Scope**: Front-end data layer.
+*   **Proposed Changes**: The store, outbox and sync engine of Offline sync
+    (device side). `repo.ts` has the read and write calls the screens used to
+    make over HTTP, with the same shapes, against the store; `sync.ts` the
+    engine (`createSyncEngine`, its triggers, `discardRejected`); `appSync.ts`
+    the app's one engine with the overwrite and rejected toasts. Dependencies:
+    `idb` (runtime), `fake-indexeddb` (tests).
+
+##### 61. `web/src/data/repo.spec.ts`, `sync.spec.ts`, `testing/fakeServer.ts` (Create)
+
+*   **Type / Scope**: Unit tests with an in-memory IndexedDB and a fake server.
+*   **Proposed Changes**: Offline create, edit and delete then sync; a food
+    and manufacturer made offline sent before their entry; newer change from
+    another device wins with the toast; delete wins; older change kept out;
+    lost push answers (newer copy, equal edit times, failed retry, failed
+    pull after the replayed answer, a later batch failing, a re-edit that
+    loses again gives one toast); rejected change kept, listed, discarded;
+    the 30-day window, paging and reset; manufacturer merge; days before the
+    window (server only, refused offline, moved in by an online edit, an entry
+    that aged out before a sync, for an edit and for a delete); search
+    ranking offline; scheduling (one at a time, backoff, version mismatch,
+    the triggers, the 60 s timer).
+
+##### 62. `web/src/components/SyncStatus.vue`, `SyncMark.vue`, `RejectedNotice.vue`, `web/src/data/syncStatus.ts` (Create); `App.vue`, `EntryList.vue`, `FoodResultList.vue`, `DayView.vue`, `AddView.vue`, `EntryEditView.vue`, `QuickEntryView.vue`, `FoodEditView.vue`, `useSave.ts` (Modify)
+
+*   **Type / Scope**: Sync UI.
+*   **Proposed Changes**: The header status and details, the item marks and
+    the fix-or-discard flow of Offline sync (UI states). The engine state
+    gains `online` and `marks`. `useSave` loses the online-only create path
+    (the `200`-then-`PUT` follow-up and its `mismatch` error) and AddView the
+    food lock after an unanswered save: a save to the store either stores
+    everything or nothing.
+
+##### 63. `web/src/data/syncStatus.spec.ts`, `web/src/components/SyncStatus.spec.ts`, `SyncMarks.spec.ts`, `web/src/views/RejectedChange.spec.ts` (Create); `sync.spec.ts` (Modify)
+
+*   **Type / Scope**: Unit and component tests.
+*   **Proposed Changes**: Status: synced, pending (tap syncs), offline with
+    and without pending changes, syncing, sync error (tap shows the last
+    error and Sync now, off while offline), changes not accepted; Fix leads
+    to the item's editor, none for a manufacturer or a delete; server error
+    keys mapped to form fields. Markers on day entries and food results.
+    Editors: the notice and field errors for a rejected food, entry and
+    quick entry; Discard drops the change and goes back without asking;
+    saving again fixes it. Engine: `online` follows the browser events;
+    marks for pending and rejected changes, counted at once after an offline
+    write; a new change replaces a rejected one and is sent; a discarded
+    rejected new entry leaves the day.
+
 ### Verification Plan
 
 *   **Compilation/Build**: `dotnet build CalCalc.slnx` (warnings as errors);
@@ -1494,7 +1636,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 *   **Static Analysis & Linting**: .NET analyzers (latest-recommended) via
     the build; `npm run lint`.
 *   **Test Coverage Requirement**: Every case listed in items 29–32
-    (including `ValidationTests` and `StartupBackupTests`), 45, 52 and 59
+    (including `ValidationTests` and `StartupBackupTests`), 45, 52, 59, 61 and 63
     present and passing; no numeric coverage target.
 *   **Manual / E2E**: Run the published build locally; on the phone (via the
     user's chosen access path) and in a desktop browser walk CUJ 1–5 (stage 1)

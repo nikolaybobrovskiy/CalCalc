@@ -417,6 +417,93 @@ describe('sync engine', () => {
     expect((await getDay(TODAY)).entries.find((e) => e.id === data.id)?.kcal).toBe(400)
   })
 
+  it('says it once when a change kept from a failed push is changed again here and that change loses too', async () => {
+    const { data } = await createEntry({ id: id(), date: TODAY, foodId: null, newFood: null, grams: null, portionFraction: null, quick: { kcal: 300, protein: null, fat: null, carbs: null, note: 'Snack' } })
+    await engine.syncNow()
+
+    vi.setSystemTime(new Date(2026, 10, 3, 9, 40))
+    await updateEntry(data.id, { date: TODAY, grams: null, portionFraction: null, quick: { kcal: 350, protein: null, fat: null, carbs: null, note: 'Snack' } })
+    for (let i = 0; i < PUSH_LIMIT; i++) {
+      await createEntry({ id: id(), date: TODAY, foodId: null, newFood: null, grams: null, portionFraction: null, quick: { kcal: 150, protein: null, fat: null, carbs: null, note: 'Tea' } })
+    }
+    // The first batch (with the 350) goes through; the second one fails.
+    const push = server.transport.push
+    let pushes = 0
+    server.transport.push = async (ops) => {
+      pushes++
+      if (pushes === 2) throw new ApiError('unreachable', 'The server cannot be reached.')
+      return push(ops)
+    }
+    await engine.syncNow()
+    expect(engine.state.lastError).toBe('The server cannot be reached.')
+
+    // Changed here again, and then later on another device.
+    vi.setSystemTime(new Date(2026, 10, 3, 9, 50))
+    await updateEntry(data.id, { date: TODAY, grams: null, portionFraction: null, quick: { kcal: 400, protein: null, fat: null, carbs: null, note: 'Snack' } })
+    server.editEntry(data.id, { kcal: 450 }, new Date(2026, 10, 3, 9, 55).toISOString())
+
+    await engine.syncNow()
+
+    expect(engine.state.lastError).toBeNull()
+    expect(engine.state.pending).toBe(0)
+    expect(overwritten).toEqual([{ kind: 'replaced', name: 'Snack' }])
+    expect((await getDay(TODAY)).entries.find((e) => e.id === data.id)?.kcal).toBe(450)
+  })
+
+  it('says it once when a change kept from an earlier batch is changed again and loses in a later batch of the same push', async () => {
+    const { data } = await createEntry({ id: id(), date: TODAY, foodId: null, newFood: null, grams: null, portionFraction: null, quick: { kcal: 300, protein: null, fat: null, carbs: null, note: 'Snack' } })
+    await engine.syncNow()
+
+    vi.setSystemTime(new Date(2026, 10, 3, 9, 40))
+    await updateEntry(data.id, { date: TODAY, grams: null, portionFraction: null, quick: { kcal: 350, protein: null, fat: null, carbs: null, note: 'Snack' } })
+    for (let i = 0; i < 2 * PUSH_LIMIT; i++) {
+      await createEntry({ id: id(), date: TODAY, foodId: null, newFood: null, grams: null, portionFraction: null, quick: { kcal: 150, protein: null, fat: null, carbs: null, note: 'Tea' } })
+    }
+    // While the second batch is on its way, the entry is changed here again, and then later on
+    // another device; the third batch carries the 400, which loses.
+    const push = server.transport.push
+    let pushes = 0
+    server.transport.push = async (ops) => {
+      pushes++
+      if (pushes === 2) {
+        vi.setSystemTime(new Date(2026, 10, 3, 9, 50))
+        await updateEntry(data.id, { date: TODAY, grams: null, portionFraction: null, quick: { kcal: 400, protein: null, fat: null, carbs: null, note: 'Snack' } })
+        server.editEntry(data.id, { kcal: 450 }, new Date(2026, 10, 3, 9, 55).toISOString())
+      }
+      return push(ops)
+    }
+
+    await engine.syncNow()
+
+    expect(pushes).toBe(3)
+    expect(engine.state.pending).toBe(0)
+    expect(overwritten).toEqual([{ kind: 'replaced', name: 'Snack' }])
+    expect((await getDay(TODAY)).entries.find((e) => e.id === data.id)?.kcal).toBe(450)
+  })
+
+  it('keeps the applied change of an item for the checked pull even while a later change of it waits', async () => {
+    const { data } = await createEntry({ id: id(), date: TODAY, foodId: null, newFood: null, grams: null, portionFraction: null, quick: { kcal: 300, protein: null, fat: null, carbs: null, note: 'Snack' } })
+    await engine.syncNow()
+
+    await updateEntry(data.id, { date: TODAY, grams: null, portionFraction: null, quick: { kcal: 350, protein: null, fat: null, carbs: null, note: 'Snack' } })
+    for (let i = 0; i < PUSH_LIMIT - 1; i++) {
+      await createEntry({ id: id(), date: TODAY, foodId: null, newFood: null, grams: null, portionFraction: null, quick: { kcal: 150, protein: null, fat: null, carbs: null, note: 'Tea' } })
+    }
+    await updateEntry(data.id, { date: TODAY, grams: null, portionFraction: null, quick: { kcal: 400, protein: null, fat: null, carbs: null, note: 'Snack' } })
+    // The first batch (with the 350) goes through; the second one (with the 400) fails.
+    const push = server.transport.push
+    let pushes = 0
+    server.transport.push = async (ops) => {
+      pushes++
+      if (pushes === 2) throw new ApiError('unreachable', 'The server cannot be reached.')
+      return push(ops)
+    }
+    await engine.syncNow()
+
+    const meta = await (await getLocalDb()).get('meta', 'sync')
+    expect(meta?.recheckWatch?.find((c) => c.itemKey === `entry:${data.id}`)?.op.entry?.quick?.kcal).toBe(350)
+  })
+
   describe('days before the window', () => {
     it('moves an entry of an older day into the window on the server, and the next pull brings it in', async () => {
       const older = id()
@@ -453,25 +540,41 @@ describe('sync engine', () => {
       expect(server.entries.get(older)?.row.kcal).toBe(300)
     })
 
-    it('refuses to change an entry that left the window offline before a sync dropped it, and drops the copy', async () => {
+    /** Syncs an entry dated 2026-10-05, then moves the clock to the next morning, offline: the day is now before the window, but no sync has run. */
+    async function agingEntry(): Promise<string> {
       const aging = id()
       server.addEntry({ id: aging, date: '2026-10-05', kcal: 300, foodName: 'Snack', note: 'Snack' })
       configureRepo({ ...server.olderEndpoints, isOnline: () => online })
       await engine.syncNow()
       expect((await getDay('2026-10-05')).entries.map((e) => e.id)).toEqual([aging])
-
-      // The next morning, offline: 2026-10-05 is now before the window, but no sync has run.
       vi.setSystemTime(new Date(2026, 10, 4, 8, 0))
       online = false
       server.offline = true
+      expect(await (await getLocalDb()).get('entries', aging)).toBeDefined()
+      return aging
+    }
+
+    it('refuses to change an entry that left the window offline before a sync dropped it, and drops the copy', async () => {
+      const aging = await agingEntry()
+
       const edit = await updateEntry(aging, { date: '2026-11-04', grams: null, portionFraction: null, quick: { kcal: 320, protein: null, fat: null, carbs: null, note: 'Snack' } }).catch((e: unknown) => e) as ApiError
-      const remove = await deleteEntry(aging).catch((e: unknown) => e) as ApiError
 
       expect(edit.message).toBe(OLDER_DAY_OFFLINE)
+      expect(await listOutbox()).toEqual([])
+      expect(await (await getLocalDb()).get('entries', aging)).toBeUndefined()
+      expect(server.entries.get(aging)?.row).toMatchObject({ date: '2026-10-05', kcal: 300 })
+    })
+
+    it('refuses to delete an entry that left the window offline before a sync dropped it, and drops the copy', async () => {
+      const aging = await agingEntry()
+
+      const remove = await deleteEntry(aging).catch((e: unknown) => e) as ApiError
+
       expect(remove.message).toBe(OLDER_DAY_OFFLINE)
       expect(await listOutbox()).toEqual([])
       expect(await (await getLocalDb()).get('entries', aging)).toBeUndefined()
       expect(server.entries.get(aging)?.row).toMatchObject({ date: '2026-10-05', kcal: 300 })
+      expect(server.tombstones.has(aging)).toBe(false)
     })
   })
 
@@ -484,7 +587,7 @@ describe('sync engine', () => {
 
     await engine.syncNow()
 
-    expect(rejected).toEqual([{ opId: expect.any(String), itemKey: `food:${FOOD}`, name: 'Buckwheat', type: 'UpsertFood', errors: { 'food.kcal': ['At most 950 kcal per 100 g.'] } }])
+    expect(rejected).toEqual([{ opId: expect.any(String), itemKey: `food:${FOOD}`, name: 'Buckwheat', type: 'UpsertFood', date: null, kind: null, errors: { 'food.kcal': ['At most 950 kcal per 100 g.'] } }])
     expect(rejectedMessage(rejected[0])).toBe('Your change to Buckwheat was not accepted: At most 950 kcal per 100 g.')
     expect(engine.state.rejected).toHaveLength(1)
     expect(engine.state.pending).toBe(0)
@@ -514,6 +617,91 @@ describe('sync engine', () => {
 
     expect(engine.state.rejected).toEqual([])
     expect(await getFood(FOOD)).toMatchObject({ name: 'Buckwheat', kcal: 110 })
+  })
+
+  describe('status for the screens', () => {
+    it('follows the browser going offline and online', async () => {
+      engine.start()
+      await engine.idle()
+      expect(engine.state.online).toBe(true)
+
+      online = false
+      window.dispatchEvent(new Event('offline'))
+      expect(engine.state.online).toBe(false)
+
+      online = true
+      window.dispatchEvent(new Event('online'))
+      expect(engine.state.online).toBe(true)
+      await engine.idle()
+    })
+
+    it('marks the items with changes waiting, and a rejected change over a waiting one', async () => {
+      server.addFood({ uid: FOOD, name: 'Buckwheat', kcal: 110, protein: 4.2, fat: 1.1, carbs: 21.3 })
+      await engine.syncNow()
+      engine.start()
+      await engine.idle()
+      online = false
+      server.offline = true
+      const { data } = await createEntry({ id: id(), date: TODAY, foodId: FOOD, newFood: null, grams: 180, portionFraction: null })
+      await engine.idle()
+
+      // A write while offline counts at once, without a sync.
+      expect(engine.state.pending).toBe(1)
+      expect(engine.state.marks).toEqual({ [`entry:${data.id}`]: 'pending' })
+
+      const food = await getFood(FOOD)
+      await updateFood(FOOD, { ...foodInput({ kcal: 120 }), portions: food.portions })
+      online = true
+      server.offline = false
+      server.rejectWhen = (op) => (op.type === 'UpsertFood' ? { 'food.kcal': ['At most 950 kcal per 100 g.'] } : null)
+      await engine.syncNow()
+
+      expect(engine.state.marks).toEqual({ [`food:${FOOD}`]: 'rejected' })
+      expect(engine.state.rejected.map((r) => r.itemKey)).toEqual([`food:${FOOD}`])
+    })
+
+    it('replaces a rejected change with the fixed one at once, and sends the fix', async () => {
+      server.addFood({ uid: FOOD, name: 'Buckwheat', kcal: 110, protein: 4.2, fat: 1.1, carbs: 21.3 })
+      await engine.syncNow()
+      const food = await getFood(FOOD)
+      await updateFood(FOOD, { ...foodInput({ kcal: 120 }), portions: food.portions })
+      server.rejectWhen = (op) => (op.food?.kcal === 120 ? { 'food.kcal': ['Check the kcal.'] } : null)
+      await engine.syncNow()
+      expect(engine.state.rejected).toHaveLength(1)
+
+      online = false
+      server.offline = true
+      engine.start()
+      await engine.idle()
+      await updateFood(FOOD, { ...foodInput({ kcal: 115 }), portions: food.portions })
+      await engine.idle()
+
+      expect(engine.state.rejected).toEqual([])
+      expect(engine.state.marks).toEqual({ [`food:${FOOD}`]: 'pending' })
+      expect((await listOutbox()).map((r) => [r.status, r.op.food?.kcal])).toEqual([['pending', 115]])
+
+      online = true
+      server.offline = false
+      await engine.syncNow()
+      expect(engine.state.marks).toEqual({})
+      expect(server.foods.get(FOOD)?.row.kcal).toBe(115)
+    })
+
+    it('discards a rejected new entry: it leaves the day and nothing is sent', async () => {
+      server.addFood({ uid: FOOD, name: 'Buckwheat', kcal: 110, protein: 4.2, fat: 1.1, carbs: 21.3 })
+      await engine.syncNow()
+      const { data } = await createEntry({ id: id(), date: TODAY, foodId: FOOD, newFood: null, grams: 180, portionFraction: null })
+      server.rejectWhen = (op) => (op.type === 'UpsertEntry' ? { 'entry.foodUid': ['The food is archived.'] } : null)
+      await engine.syncNow()
+      expect(engine.state.rejected).toEqual([expect.objectContaining({ itemKey: `entry:${data.id}`, date: TODAY, kind: 'Food' })])
+
+      await engine.discardRejected(engine.state.rejected[0].opId)
+      await engine.syncNow()
+
+      expect((await getDay(TODAY)).entries).toEqual([])
+      expect(engine.state.marks).toEqual({})
+      expect(server.entries.has(data.id)).toBe(false)
+    })
   })
 
   describe('30-day window', () => {

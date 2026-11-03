@@ -166,7 +166,9 @@ function entryName(entry: LocalEntry): string {
 /**
  * Adds an operation to the outbox. The first pending change of an item keeps the item as it was
  * (`before`, the last server copy, or null for an item made on this device) as its shadow, so a
- * rejected change can be discarded and an overwritten one replaced.
+ * rejected change can be discarded and an overwritten one replaced. A new change replaces a
+ * rejected change of the same item: each operation carries the whole item, so the new one holds
+ * everything the rejected one did (this is how a rejected change is fixed). The shadow stays.
  */
 async function enqueue(
   tx: WriteTx,
@@ -175,9 +177,15 @@ async function enqueue(
   before: LocalFood | LocalManufacturer | LocalEntry | null,
   op: Omit<PushOp, 'opId' | 'editedAt' | 'manufacturer' | 'food' | 'entry' | 'entryId'> & Partial<PushOp>,
 ): Promise<void> {
-  const waiting = await tx.objectStore('outbox').index('itemKey').count(itemKey)
-  if (waiting === 0) {
+  const outbox = tx.objectStore('outbox')
+  const earlier = await outbox.index('itemKey').getAll(itemKey)
+  if (earlier.length === 0) {
     await tx.objectStore('shadows').put({ itemKey, row: before })
+  }
+  for (const record of earlier) {
+    if (record.status === 'rejected') {
+      await outbox.delete(record.seq!)
+    }
   }
   const opId = newUuid()
   const record: OutboxRecord = {

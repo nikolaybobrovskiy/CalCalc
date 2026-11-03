@@ -2,10 +2,14 @@
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AmountPanel, { type AmountValue, type AmountFood } from '@/components/AmountPanel.vue'
+import RejectedNotice from '@/components/RejectedNotice.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError } from '@/api/client'
+import { appSync } from '@/data/appSync'
+import { entryKey } from '@/data/db'
 import { deleteEntry, getDay, getFood, updateEntry } from '@/data/repo'
+import { formErrorsOf, rejectionOf } from '@/data/syncStatus'
 import type { EntryUpdate, EntryView, FoodView } from '@/api/types'
 import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
@@ -31,9 +35,14 @@ const deleting = ref(false)
 const dateError = ref<string | null>(null)
 /** Shown when Retry is pressed with an empty or invalid amount. */
 const amountError = ref<string | null>(null)
+/** A change of this entry that the server did not accept: saving the entry again replaces it. */
+const rejection = computed(() => rejectionOf(appSync.state, entryKey(String(route.params.id))))
+const rejectedErrors = computed(() => formErrorsOf(rejection.value))
+const discardingRejected = ref(false)
 const panelErrors = computed(() => {
   const server = saver.error.value?.fieldErrors ?? {}
-  return amountError.value ? { ...server, grams: [amountError.value] } : server
+  const all = { ...rejectedErrors.value, ...server }
+  return amountError.value ? { ...all, grams: [amountError.value] } : all
 })
 
 const saver = useSave()
@@ -247,6 +256,30 @@ async function remove(): Promise<void> {
   }
 }
 
+/** Drops the change the server did not accept; the entry goes back to the server's version. */
+async function discardRejected(): Promise<void> {
+  const change = rejection.value
+  if (!change || retired.value || discardingRejected.value) {
+    return
+  }
+  discardingRejected.value = true
+  try {
+    await appSync.discardRejected(change.opId)
+    if (retired.value) {
+      return
+    }
+    // The form shows the dropped change; leaving it is not losing input.
+    amountChanged.value = false
+    if (entry.value) {
+      date.value = entry.value.date
+    }
+    show('Change discarded')
+    goBack(router)
+  } finally {
+    discardingRejected.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -266,6 +299,7 @@ onMounted(load)
     <p v-else-if="!entry || !panelFood" class="muted">Loading…</p>
 
     <template v-if="entry && panelFood">
+      <RejectedNotice v-if="rejection" :change="rejection" :busy="busy || discardingRejected" @discard="discardRejected" />
       <AmountPanel
         :model-value="amount"
         :food="panelFood"
@@ -280,7 +314,7 @@ onMounted(load)
           <label for="entry-date">Date</label>
           <input id="entry-date" v-model="date" class="input" type="date" :disabled="busy" data-test="entry-date" />
           <span v-if="dateError" class="field-error">{{ dateError }}</span>
-          <span v-for="m in saver.error.value?.fieldErrors.date ?? []" :key="m" class="field-error">{{ m }}</span>
+          <span v-for="m in saver.error.value?.fieldErrors.date ?? rejectedErrors.date ?? []" :key="m" class="field-error">{{ m }}</span>
         </div>
         <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="save" />
       </AmountPanel>

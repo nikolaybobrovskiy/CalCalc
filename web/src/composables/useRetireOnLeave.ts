@@ -1,5 +1,5 @@
 import { onBeforeUnmount, ref, type Ref } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import type { SaveState } from '@/composables/useSave'
 import { leaveWarning } from '@/lib/leaveWarning'
 
@@ -32,7 +32,7 @@ export function useRetireOnLeave(form: () => LeavingForm): { retired: Readonly<R
     form().discard()
   }
 
-  onBeforeRouteLeave(() => {
+  function leave(): boolean {
     if (!retired.value) {
       const question = leaveWarning(form().state.value)
       if (question !== null && !window.confirm(question)) {
@@ -43,7 +43,11 @@ export function useRetireOnLeave(form: () => LeavingForm): { retired: Readonly<R
       retire()
     }
     return true
-  })
+  }
+
+  onBeforeRouteLeave(leave)
+  // Another item on the same route (ScreenView mounts a new screen for it) is a leave too.
+  onBeforeRouteUpdate((to, from) => (to.meta.oneItem && to.path !== from.path ? leave() : true))
 
   // The screen is gone however it went: nothing from it may act any more.
   onBeforeUnmount(retire)

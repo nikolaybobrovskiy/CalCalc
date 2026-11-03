@@ -6,7 +6,9 @@ import Totals from '@/components/Totals.vue'
 import EntryList from '@/components/EntryList.vue'
 import SplitAddButton from '@/components/SplitAddButton.vue'
 import { ApiError } from '@/api/client'
+import { appSync } from '@/data/appSync'
 import { deleteEntry } from '@/data/repo'
+import { marksOf } from '@/data/syncStatus'
 import type { EntryView } from '@/api/types'
 import { useDay } from '@/composables/useDay'
 import { useToasts } from '@/composables/useToasts'
@@ -23,6 +25,7 @@ const date = computed(() => {
 
 const { day, loading, error, refresh } = useDay(date)
 const deleting = ref<string | null>(null)
+const marks = computed(() => marksOf(appSync.state, 'entry'))
 
 function goTo(newDate: string): void {
   void router.push(newDate === todayLocal() ? { name: 'today' } : { name: 'day', params: { date: newDate } })
@@ -65,7 +68,7 @@ async function remove(entry: EntryView): Promise<void> {
     <p v-else-if="loading && !day" class="muted">Loading…</p>
     <p v-else-if="day && day.entries.length === 0" class="muted">Nothing logged on this day.</p>
 
-    <EntryList v-if="day" :entries="day.entries" :deleting="deleting" @open="openEntry" @delete="remove" />
+    <EntryList v-if="day" :entries="day.entries" :deleting="deleting" :marks="marks" @open="openEntry" @delete="remove" />
   </main>
 </template>
 

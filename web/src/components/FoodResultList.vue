@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import type { FoodSearchItem } from '@/api/types'
+import type { SyncMark as Mark } from '@/data/sync'
 import { formatAmount } from '@/lib/nutrition'
+import SyncMark from './SyncMark.vue'
 
-defineProps<{ items: FoodSearchItem[]; createText?: string | null }>()
+/** `marks`: the sync mark of a food, by food id (see the sync engine's `marks`). */
+defineProps<{ items: FoodSearchItem[]; createText?: string | null; marks?: Record<string, Mark> }>()
 const emit = defineEmits<{ select: [item: FoodSearchItem]; toggleFavorite: [item: FoodSearchItem]; create: [text: string] }>()
 
 function basisLabel(item: FoodSearchItem): string {
@@ -31,7 +34,7 @@ function basisLabel(item: FoodSearchItem): string {
       </button>
       <button type="button" class="pick" @click="emit('select', item)">
         <span class="name">
-          {{ item.name }}<span v-if="item.manufacturerName" class="muted"> · {{ item.manufacturerName }}</span>
+          {{ item.name }}<span v-if="item.manufacturerName" class="muted"> · {{ item.manufacturerName }}</span><SyncMark v-if="marks?.[item.id]" :mark="marks[item.id]" />
         </span>
         <span class="kcal muted">{{ basisLabel(item) }}</span>
       </button>

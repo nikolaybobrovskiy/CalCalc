@@ -10,6 +10,7 @@
 import { reactive } from 'vue'
 import { ApiError, pullSync, pushSync } from '@/api/client'
 import type {
+  EntryKind,
   EntryState,
   EntrySync,
   FoodState,
@@ -76,14 +77,24 @@ export interface RejectedChange {
   itemKey: ItemKey
   name: string
   type: SyncOpType
+  /** The entry's date and kind in the change, for an entry (where its editor is); null otherwise. */
+  date: string | null
+  kind: EntryKind | null
   errors: Record<string, string[]>
 }
 
+/** What the screens show on an item: its changes wait to be sent, or one was not accepted. */
+export type SyncMark = 'pending' | 'rejected'
+
 export interface SyncState {
+  /** The browser says it is online (`navigator.onLine`). */
+  online: boolean
   running: boolean
   /** Changes waiting to be sent (rejected ones not counted). */
   pending: number
   rejected: RejectedChange[]
+  /** The mark of each item with changes in the outbox; a rejected change wins over a waiting one. */
+  marks: Record<ItemKey, SyncMark>
   /** The message of the last failed sync; null after a sync that worked. */
   lastError: string | null
   /** Device time of the last sync that worked, ISO 8601. */
@@ -138,7 +149,15 @@ const browserTimers: SyncTimers = {
 }
 
 function toRejected(record: OutboxRecord): RejectedChange {
-  return { opId: record.opId, itemKey: record.itemKey, name: record.name, type: record.op.type, errors: record.errors ?? {} }
+  return {
+    opId: record.opId,
+    itemKey: record.itemKey,
+    name: record.name,
+    type: record.op.type,
+    date: record.op.entry?.date ?? null,
+    kind: record.op.entry?.kind ?? null,
+    errors: record.errors ?? {},
+  }
 }
 
 function storeOf(itemKey: ItemKey): 'entries' | 'foods' | 'manufacturers' {
@@ -426,8 +445,6 @@ async function replaceManufacturer(tx: WriteTx, from: string, to: string): Promi
 interface Settled {
   overwritten: OverwriteEvent[]
   rejected: RejectedChange[]
-  /** Items whose last sent change was applied (see Watch). */
-  applied: Map<ItemKey, AppliedChange>
 }
 
 /**
@@ -474,6 +491,9 @@ async function settle(records: OutboxRecord[], results: PushResult[]): Promise<S
 
     const overwritten: OverwriteEvent[] = []
     const applied = new Map<ItemKey, AppliedChange>()
+    // Superseded and deleted items whose own overwrite event is raised here: a change of theirs kept
+    // from an earlier batch must not raise it again in the checked pull.
+    const reported = new Set<ItemKey>()
     const shadows = tx.objectStore('shadows')
     for (const [itemKey, final] of finals) {
       if (final.status === 'Deleted') {
@@ -487,7 +507,15 @@ async function settle(records: OutboxRecord[], results: PushResult[]): Promise<S
         }
         await shadows.delete(itemKey)
         overwritten.push({ kind: 'deleted', name: final.change.name })
+        reported.add(itemKey)
         continue
+      }
+      if (final.status === 'Superseded') {
+        reported.add(itemKey)
+      } else if (final.status === 'Applied') {
+        // Watched by the checked pull, also while a later change of the item still waits. Merged is
+        // left out: the server may give the kept manufacturer a later edit time itself.
+        applied.set(itemKey, final.change)
       }
       if ((await outbox.index('itemKey').count(itemKey)) > 0) {
         continue
@@ -499,18 +527,24 @@ async function settle(records: OutboxRecord[], results: PushResult[]): Promise<S
           await restore(tx, itemKey, shadow.row)
         }
         overwritten.push({ kind: 'replaced', name: final.change.name })
-      } else if (final.status === 'Applied') {
-        // Merged is left out: the server may give the kept manufacturer a later edit time itself.
-        applied.set(itemKey, final.change)
       }
       await shadows.delete(itemKey)
     }
-    if (applied.size > 0) {
-      // Kept with the settle, so the checked pull still watches them when a later batch fails.
-      const metaStore = tx.objectStore('meta')
-      const meta = await metaStore.get(META_KEY)
-      const watch = new Map((meta?.recheckWatch ?? []).map((change) => [change.itemKey, change]))
-      for (const [key, change] of applied) watch.set(key, change)
+    // The watched changes are kept with the settle, so the checked pull still watches them when a
+    // later batch fails. An applied change sets its item's entry; a superseded or deleted one
+    // removes it, since its event is raised above.
+    const metaStore = tx.objectStore('meta')
+    const meta = await metaStore.get(META_KEY)
+    const watch = new Map((meta?.recheckWatch ?? []).map((change) => [change.itemKey, change]))
+    let watchChanged = false
+    for (const key of reported) {
+      watchChanged = watch.delete(key) || watchChanged
+    }
+    for (const [key, change] of applied) {
+      watch.set(key, change)
+      watchChanged = true
+    }
+    if (watchChanged) {
       await metaStore.put({
         cursor: 0,
         entriesFrom: null,
@@ -519,7 +553,7 @@ async function settle(records: OutboxRecord[], results: PushResult[]): Promise<S
         recheckWatch: [...watch.values()],
       }, META_KEY)
     }
-    return { overwritten, rejected, applied }
+    return { overwritten, rejected }
   })
 }
 
@@ -528,7 +562,7 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
   const timers = options.timers ?? browserTimers
   const isOnline = options.isOnline ?? (() => navigator.onLine)
 
-  const state = reactive<SyncState>({ running: false, pending: 0, rejected: [], lastError: null, lastSyncedAt: null })
+  const state = reactive<SyncState>({ online: isOnline(), running: false, pending: 0, rejected: [], marks: {}, lastError: null, lastSyncedAt: null })
 
   let running: Promise<void> | null = null
   let again = false
@@ -539,29 +573,49 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
   let started = false
   let stopWrites: (() => void) | null = null
 
-  async function refresh(): Promise<void> {
+  /** Counts the reads of the outbox, so an older read that ends late doesn't overwrite a newer one. */
+  let refreshes = 0
+  /** The latest read of the outbox, so `idle` can wait for it. */
+  let lastRefresh: Promise<void> = Promise.resolve()
+
+  function refresh(): Promise<void> {
+    lastRefresh = readOutbox()
+    return lastRefresh
+  }
+
+  async function readOutbox(): Promise<void> {
+    const mine = ++refreshes
     const records = await readTx((tx) => tx.objectStore('outbox').getAll())
+    if (mine !== refreshes) return
+    state.online = isOnline()
     state.pending = records.filter((r) => r.status === 'pending').length
     state.rejected = records.filter((r) => r.status === 'rejected').map(toRejected)
+    const marks: Record<ItemKey, SyncMark> = {}
+    for (const record of records) {
+      if (record.status === 'rejected' || !marks[record.itemKey]) {
+        marks[record.itemKey] = record.status
+      }
+    }
+    state.marks = marks
   }
 
   /**
-   * Pulls every page after the cursor. With `watched` set this is a checked pull: the pull after a
+   * Pulls every page after the cursor. With `checked` set this is a checked pull: the pull after a
    * push, or the one a sync runs while `recheckFrom` is stored and nothing waits. It starts from
-   * `recheckFrom` when one is set and watches the changes just applied together with those of an
-   * earlier checked pull that failed. Until it finishes, `recheckFrom` and those changes stay
-   * stored, so when it fails the next sync runs it again and an overwrite still gets its toast.
+   * `recheckFrom` when one is set and watches the applied changes that `settle` stored in
+   * `recheckWatch` (the stored list is the only one: an item a later batch superseded is already
+   * gone from it). Until it finishes, `recheckFrom` and those changes stay stored, so when it fails
+   * the next sync runs it again and an overwrite still gets its toast.
    */
-  async function pullAll(watched: Map<ItemKey, AppliedChange> | null): Promise<void> {
+  async function pullAll(checked: boolean): Promise<void> {
     const from = windowStart()
     const meta = await readTx((tx) => tx.objectStore('meta').get(META_KEY))
     // A window that starts earlier than the copy (the device clock went back) needs a full pull.
     const known = meta != null && meta.entriesFrom != null && meta.entriesFrom <= from
     let since = known ? meta.cursor : 0
     let watch: Watch | null = null
-    if (watched) {
+    if (checked) {
       const changes = new Map((meta?.recheckWatch ?? []).map((change) => [change.itemKey, change]))
-      for (const [key, change] of watched) changes.set(key, change)
       if (known && meta.recheckFrom != null) {
         since = Math.min(since, meta.recheckFrom)
       }
@@ -582,7 +636,7 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
       since = page.cursor
       if (!page.hasMore) break
     }
-    if (watched) {
+    if (checked) {
       // Done: the next checked pull starts from here again only when this one met a change waiting.
       await writeMeta({ recheckFrom: overlapFrom, recheckWatch: null })
     }
@@ -607,9 +661,9 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
     })
   }
 
-  /** Pushes waiting changes in batches; returns the items whose changes were applied, or null when nothing was sent. */
-  async function pushAll(): Promise<Map<ItemKey, AppliedChange> | null> {
-    let applied: Map<ItemKey, AppliedChange> | null = null
+  /** Pushes waiting changes in batches; returns whether anything was sent. */
+  async function pushAll(): Promise<boolean> {
+    let sent = false
     for (;;) {
       const records = (await readTx((tx) => tx.objectStore('outbox').getAll()))
         .filter((r) => r.status === 'pending')
@@ -620,14 +674,13 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
         throw new ApiError('server', 'The server answered the push with an unexpected body.')
       }
       const settled = await settle(records, view.results)
-      applied ??= new Map()
-      for (const [key, change] of settled.applied) applied.set(key, change)
+      sent = true
       notifyDataChanged()
       for (const event of settled.overwritten) options.onOverwritten?.(event)
       for (const change of settled.rejected) options.onRejected?.(change)
       if (records.length < PUSH_LIMIT) break
     }
-    return applied
+    return sent
   }
 
   function scheduleRetry(): void {
@@ -646,13 +699,12 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
     if (blocked) return
     state.running = true
     try {
-      await pullAll(null)
-      const applied = await pushAll()
-      if (applied) {
-        await pullAll(applied)
+      await pullAll(false)
+      if (await pushAll()) {
+        await pullAll(true)
       } else if (await recheckWaiting()) {
         // A recheck that did not run after an earlier push (its pull failed): run it now.
-        await pullAll(new Map())
+        await pullAll(true)
       }
       state.lastError = null
       state.lastSyncedAt = new Date().toISOString()
@@ -695,9 +747,16 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
     while (running) {
       await running
     }
+    await lastRefresh.catch(() => undefined)
   }
 
-  const onOnline = (): void => void syncNow()
+  const onOnline = (): void => {
+    state.online = isOnline()
+    void syncNow()
+  }
+  const onOffline = (): void => {
+    state.online = isOnline()
+  }
   const onVisible = (): void => {
     if (document.visibilityState === 'visible') void syncNow()
   }
@@ -705,11 +764,14 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
   function start(): void {
     if (started) return
     started = true
+    state.online = isOnline()
     window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
     document.addEventListener('visibilitychange', onVisible)
     stopWrites = onLocalWrite(() => {
+      // The marks and counts show the write at once; the sync that follows (online) sends it.
+      void refresh().catch(() => undefined)
       if (isOnline()) void syncNow()
-      else void refresh()
     })
     intervalHandle = timers.setInterval(() => {
       if (isOnline() && state.pending > 0) void syncNow()
@@ -720,6 +782,7 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
   function stop(): void {
     if (started) {
       window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
       document.removeEventListener('visibilitychange', onVisible)
       stopWrites?.()
       stopWrites = null

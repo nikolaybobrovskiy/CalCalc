@@ -23,9 +23,9 @@ const text = computed(() => {
   }
 })
 
-// A validation error is fixed in the form, and a mismatch cannot be fixed by repeating the request.
+// A validation error is fixed in the form, not by repeating the save.
 const canRetry = computed(() => props.state === 'uncertain'
-  || (props.state === 'failed' && props.error?.kind !== 'validation' && props.error?.kind !== 'mismatch'))
+  || (props.state === 'failed' && props.error?.kind !== 'validation'))
 </script>
 
 <template>

@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import RejectedNotice from '@/components/RejectedNotice.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError } from '@/api/client'
+import { appSync } from '@/data/appSync'
+import { entryKey } from '@/data/db'
 import { deleteEntry, getDay, updateEntry } from '@/data/repo'
+import { formErrorsOf, rejectionOf } from '@/data/syncStatus'
 import type { EntryView } from '@/api/types'
 import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
@@ -36,6 +40,9 @@ const { retired } = useRetireOnLeave(() => saver)
 /** True while the form must not save or change: a save runs, or this screen was left. */
 const busy = computed(() => retired.value || saver.state.value === 'saving')
 const ready = computed(() => !editing || entry.value !== null)
+/** A change of this entry that the server did not accept: saving the entry again replaces it. */
+const rejection = computed(() => (entryId !== null ? rejectionOf(appSync.state, entryKey(entryId)) : null))
+const discardingRejected = ref(false)
 
 const dirty = computed(() => !retired.value && ready.value && (
   JSON.stringify(draft.value) !== JSON.stringify(initial.value)
@@ -43,10 +50,11 @@ const dirty = computed(() => !retired.value && ready.value && (
   || saver.state.value === 'uncertain' || saver.state.value === 'failed'))
 useUnsavedChanges(dirty)
 
-/** Server errors arrive keyed `quick.kcal`; the form uses the bare field name. */
+/** Errors arrive keyed `quick.kcal`; the form uses the bare field name. */
 const errors = computed(() => {
   const result: Record<string, string[]> = {}
-  for (const [key, messages] of Object.entries(saver.error.value?.fieldErrors ?? {})) {
+  const all = { ...formErrorsOf(rejection.value), ...saver.error.value?.fieldErrors }
+  for (const [key, messages] of Object.entries(all)) {
     result[key.startsWith('quick.') ? key.slice('quick.'.length) : key] = messages
   }
   return { ...result, ...clientErrors.value }
@@ -158,6 +166,30 @@ async function remove(): Promise<void> {
   }
 }
 
+/** Drops the change the server did not accept; the entry goes back to the server's version. */
+async function discardRejected(): Promise<void> {
+  const change = rejection.value
+  if (!change || retired.value || discardingRejected.value) {
+    return
+  }
+  discardingRejected.value = true
+  try {
+    await appSync.discardRejected(change.opId)
+    if (retired.value) {
+      return
+    }
+    // The form shows the dropped change; leaving it is not losing input.
+    initial.value = { ...draft.value }
+    if (entry.value) {
+      date.value = entry.value.date
+    }
+    show('Change discarded')
+    goBack(router)
+  } finally {
+    discardingRejected.value = false
+  }
+}
+
 onMounted(() => {
   if (editing) {
     void load()
@@ -182,6 +214,7 @@ onMounted(() => {
     </p>
     <p v-else-if="!ready" class="muted">Loading…</p>
 
+    <RejectedNotice v-if="ready && rejection" :change="rejection" :busy="busy || discardingRejected" @discard="discardRejected" />
     <form v-if="ready" class="quick-form" novalidate @submit.prevent="save">
       <div class="field">
         <label for="quick-kcal">Kcal</label>

@@ -8,8 +8,10 @@ import FoodForm from '@/components/FoodForm.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError } from '@/api/client'
+import { appSync } from '@/data/appSync'
 import { setFavorite } from '@/data/repo'
-import type { FoodInput, FoodSearchItem } from '@/api/types'
+import { marksOf } from '@/data/syncStatus'
+import type { FoodSearchItem } from '@/api/types'
 import { useFoodSearch } from '@/composables/useFoodSearch'
 import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
@@ -31,6 +33,7 @@ const date = computed(() => {
 
 const { query, results, resultsQuery, loading, error: searchError, refresh, stop: stopSearch } = useFoodSearch()
 const searchBox = ref<InstanceType<typeof SearchBox> | null>(null)
+const foodMarks = computed(() => marksOf(appSync.state, 'food'))
 
 type Mode = 'search' | 'amount' | 'create'
 const mode = ref<Mode>('search')
@@ -81,35 +84,10 @@ function startForm(): void {
 
 /** The new-food form is blocked by its manufacturer picker (creating, or unresolved text). */
 const formBlocked = ref(false)
-/**
- * The new food exactly as the first attempt sent it. While its outcome is unknown the food
- * may already exist with these values, and a later save cannot change it, so retries send
- * this copy and the food fields stay locked (`foodLocked`). Only the amount can change; the
- * 200-then-PUT path in useSave brings the saved entry in line with it.
- */
-const sentFood = shallowRef<FoodInput | null>(null)
-/** The food fields are locked while a save runs and after one ended without an answer. */
-const foodLocked = computed(() => busy.value || sentFood.value !== null)
 watch(() => saver.value.state.value, (state) => {
   if (state === 'saving') {
     staleServerAmount.value = false
   }
-  // A 400 on the create request is a definitive answer: the server checks for an existing
-  // entry id first, and a rejected request writes nothing, so the food can be corrected
-  // again. A 400 on the follow-up PUT is different: the food and entry already exist.
-  if (state === 'failed' && saver.value.error.value?.kind === 'validation' && !saver.value.entryExists.value) {
-    sentFood.value = null
-  }
-})
-
-/** Text shown above locked food fields; null while a save is running. */
-const lockNotice = computed(() => {
-  if (busy.value || sentFood.value === null) {
-    return null
-  }
-  return saver.value.state.value === 'uncertain'
-    ? 'Not sure the last save went through, so the food stays as it was sent. The amount can still change.'
-    : 'The food was already sent and may be saved, so it stays as it was sent. The amount can still change.'
 })
 
 const dirty = computed(() => !retired.value && (
@@ -157,7 +135,6 @@ function openCreate(text: string): void {
   startForm()
   draft.value = emptyDraft(text)
   clientErrors.value = {}
-  sentFood.value = null
   mode.value = 'create'
 }
 
@@ -248,21 +225,16 @@ async function saveAmount(): Promise<void> {
 }
 
 async function saveNewFood(): Promise<void> {
-  // busy also covers a screen that was left: Save and Retry do nothing there.
-  if (busy.value) {
+  // busy also covers a screen that was left: Save and Retry do nothing there. The same gate as the
+  // form's Save button: Retry must not bypass a pending manufacturer.
+  if (busy.value || formBlocked.value) {
     return
   }
-  const errors: Record<string, string[]> = {}
-  let food = sentFood.value
-  if (food === null) {
-    // The same gate as the form's Save button: Retry must not bypass a pending manufacturer.
-    if (formBlocked.value) {
-      return
-    }
-    const built = draftToInput(draft.value)
-    Object.assign(errors, built.errors)
-    food = built.input
-  }
+  // A save on this device either stores the food and its entry together or stores nothing, so a
+  // retry sends the form as it is now.
+  const built = draftToInput(draft.value)
+  const errors: Record<string, string[]> = { ...built.errors }
+  const food = built.input
   // A per-portion food with no weight is logged as a fraction of its portion; otherwise grams (the weight when "Standard portion" is ticked).
   const fraction = portionAmount(draft.value)
   const grams = isPortionAmount(draft.value) ? null : amountGramsFor(draft.value)
@@ -279,8 +251,6 @@ async function saveNewFood(): Promise<void> {
   if (Object.keys(errors).length > 0) {
     return
   }
-  // From the first attempt on, the food is fixed until a definitive rejection (see sentFood).
-  sentFood.value = food
   const entry = await saver.value.saveEntry({
     date: date.value,
     foodId: null,
@@ -318,7 +288,7 @@ function retry(): void {
         {{ searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message }}
         <button type="button" class="btn btn-small" :disabled="retired" @click="refresh">Retry</button>
       </p>
-      <FoodResultList :items="results" :create-text="createText" @select="select" @toggle-favorite="toggleFavorite" @create="openCreate" />
+      <FoodResultList :items="results" :create-text="createText" :marks="foodMarks" @select="select" @toggle-favorite="toggleFavorite" @create="openCreate" />
       <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted">
         No foods yet. Type a name to create one.
       </p>
@@ -337,8 +307,7 @@ function retry(): void {
         mode="log"
         :errors="formErrors"
         :busy="busy"
-        :lock-food="foodLocked"
-        :lock-notice="lockNotice"
+        :lock-food="busy"
         save-label="Save food and entry"
         @blocked="formBlocked = $event"
         @save="saveNewFood"
