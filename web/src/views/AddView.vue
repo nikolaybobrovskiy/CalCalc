@@ -8,19 +8,31 @@ import FoodForm from '@/components/FoodForm.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import CameraButton from '@/components/CameraButton.vue'
+import BarcodeButton from '@/components/BarcodeButton.vue'
+import BarcodeResult, { type BarcodeState } from '@/components/BarcodeResult.vue'
 import RecognitionResult, { type RecognitionState } from '@/components/RecognitionResult.vue'
-import { ApiError, getHealth, recognize } from '@/api/client'
+import { ApiError, getHealth, lookupOpenFoodFacts, recognize } from '@/api/client'
 import { appSync } from '@/data/appSync'
-import { setFavorite } from '@/data/repo'
+import { findFoodByBarcode, findManufacturerByName, setFavorite } from '@/data/repo'
 import { marksOf } from '@/data/syncStatus'
-import type { FoodSearchItem } from '@/api/types'
+import type { FoodSearchItem, OpenFoodFactsLookup } from '@/api/types'
 import { useFoodSearch } from '@/composables/useFoodSearch'
 import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
 import { useToasts } from '@/composables/useToasts'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { isValidDate, todayLocal, dateLabel } from '@/lib/date'
-import { amountGramsFor, draftToInput, emptyDraft, errorsUnder, isPortionAmount, portionAmount, type FoodDraft } from '@/lib/foodDraft'
+import {
+  amountGramsFor,
+  draftFromOpenFoodFacts,
+  draftToInput,
+  emptyDraft,
+  errorsUnder,
+  isPortionAmount,
+  portionAmount,
+  type FoodDraft,
+} from '@/lib/foodDraft'
+import { queryCodes } from '@/lib/barcode'
 import { leaveWarning } from '@/lib/leaveWarning'
 import { parseNumber } from '@/lib/nutrition'
 import { PhotoUnusableError, resizeImage } from '@/lib/imageResize'
@@ -46,6 +58,8 @@ const amount = ref<AmountValue>({ gramsText: '', fraction: null })
 const draft = ref<FoodDraft>(emptyDraft())
 /** A label's manufacturer name that matched none, offered by the form's picker as "Create '<name>'". */
 const draftManufacturerText = ref('')
+/** Set while the create form holds a product from Open Food Facts: its note and field marks. */
+const draftOpenFoodFacts = shallowRef<Pick<OpenFoodFactsLookup, 'missing' | 'kcalFromKj' | 'unit'> | null>(null)
 const clientErrors = ref<Record<string, string[]>>({})
 /** Shown when Save or Retry is pressed with an empty or invalid amount. */
 const amountError = ref<string | null>(null)
@@ -75,6 +89,7 @@ watch(retired, (isRetired) => {
   if (isRetired) {
     stopSearch()
     closeRecognition()
+    closeBarcode()
   }
 }, { flush: 'sync' })
 /** True while the form must not save or change: a save runs, or this screen was left. */
@@ -104,10 +119,32 @@ const dirty = computed(() => !retired.value && (
   || saver.value.state.value === 'failed'))
 useUnsavedChanges(dirty)
 
-/** "Create '<text>'" shows when a finished search for the typed text found nothing. */
+/**
+ * A typed barcode that no own food has, once the search for it finished: the list then ends with
+ * the Open Food Facts lookup and "Create food with barcode" rows (design: Barcodes, typing a barcode).
+ */
+const typedBarcode = computed(() => {
+  const codes = queryCodes(query.value)
+  if (codes.length === 0 || loading.value || resultsQuery.value !== query.value) {
+    return null
+  }
+  return results.value.some((item) => item.barcode != null && codes.includes(item.barcode)) ? null : codes[0]
+})
+
+/** "Create '<text>'" shows when a finished search for the typed text found nothing (not for a typed barcode). */
 const createText = computed(() => {
   const text = query.value.trim()
-  return text && !loading.value && resultsQuery.value === query.value && results.value.length === 0 ? text : null
+  return text && !typedBarcode.value && !loading.value && resultsQuery.value === query.value && results.value.length === 0 ? text : null
+})
+
+/** The browser's online state, for the Open Food Facts row and the lookup. */
+const online = ref(typeof navigator === 'undefined' ? true : navigator.onLine)
+function onOnlineChange(): void {
+  online.value = navigator.onLine
+}
+onMounted(() => {
+  window.addEventListener('online', onOnlineChange)
+  window.addEventListener('offline', onOnlineChange)
 })
 
 const amountErrors = computed(() => {
@@ -142,6 +179,7 @@ function openCreate(text: string): void {
   startForm()
   draft.value = emptyDraft(text)
   draftManufacturerText.value = ''
+  draftOpenFoodFacts.value = null
   clientErrors.value = {}
   mode.value = 'create'
 }
@@ -191,6 +229,8 @@ async function onPhoto(file: File): Promise<void> {
     return
   }
   closeRecognition()
+  // A new label photo replaces a barcode lookup; its late answer is dropped.
+  closeBarcode()
   const controller = new AbortController()
   recognitionController = controller
   recognition.value = { kind: 'recognizing' }
@@ -222,10 +262,13 @@ function typeInstead(): void {
   void Promise.resolve().then(() => searchBox.value?.focus())
 }
 
-// Typing in the search box drops the recognition.
+// Typing in the search box drops the recognition and a barcode lookup (a late answer is dropped).
 watch(query, () => {
   if (recognition.value) {
     closeRecognition()
+  }
+  if (barcode.value || barcodeController) {
+    closeBarcode()
   }
 })
 
@@ -244,13 +287,135 @@ function createFromLabel(): void {
   startForm()
   draft.value = draftFromProposal(state.proposal, manufacturer)
   draftManufacturerText.value = manufacturerText(state.proposal, manufacturer)
+  draftOpenFoodFacts.value = null
   clientErrors.value = {}
   mode.value = 'create'
+}
+
+// ---- barcode (design: Barcodes, lookup flow) ------------------------------------------------
+
+/** null: idle. Otherwise shown in place of the results list. */
+const barcode = shallowRef<BarcodeState | null>(null)
+let barcodeController: AbortController | null = null
+
+/** Stops a running lookup (its answer is then dropped) and closes the result. */
+function closeBarcode(): void {
+  barcodeController?.abort()
+  barcodeController = null
+  barcode.value = null
+}
+
+/**
+ * A scanned or chosen code: an own food is picked as if tapped in the results (no connection
+ * needed); otherwise Open Food Facts is asked through the server, which needs a connection.
+ */
+async function onBarcode(code: string): Promise<void> {
+  if (retired.value) {
+    return
+  }
+  closeRecognition()
+  closeBarcode()
+  const controller = new AbortController()
+  barcodeController = controller
+  let own: FoodSearchItem | null
+  try {
+    own = await findFoodByBarcode(code)
+  } catch {
+    // The device store could not be read: say so instead of asking Open Food Facts for an own food.
+    if (!controller.signal.aborted && !retired.value) {
+      barcode.value = { kind: 'error', code, message: 'Your foods could not be read on this device.' }
+    }
+    return
+  }
+  if (controller.signal.aborted || retired.value) {
+    return
+  }
+  if (own) {
+    barcodeController = null
+    select(own)
+    return
+  }
+  await lookUp(code, controller)
+}
+
+/** The Open Food Facts lookup of a code that no own food has. */
+async function lookUp(code: string, controller = new AbortController()): Promise<void> {
+  if (retired.value) {
+    return
+  }
+  if (barcodeController !== controller) {
+    closeBarcode()
+    barcodeController = controller
+  }
+  if (!navigator.onLine) {
+    barcode.value = { kind: 'offline', code }
+    return
+  }
+  barcode.value = { kind: 'looking', code }
+  let next: BarcodeState
+  try {
+    const result = await lookupOpenFoodFacts(code, controller.signal)
+    if (controller.signal.aborted) {
+      return
+    }
+    if (result.kind === 'found') {
+      const brand = result.lookup.proposal.manufacturer?.trim() ?? ''
+      const manufacturer = brand ? await findManufacturerByName(brand) : null
+      // Cancel, typing or leaving dropped this request while the manufacturer was matched.
+      if (controller.signal.aborted || retired.value) {
+        return
+      }
+      openFromOpenFoodFacts(result.lookup, manufacturer, manufacturer ? '' : brand)
+      return
+    }
+    next = result.kind === 'error' ? { kind: 'error', code, message: result.message } : { kind: result.kind, code }
+  } catch (e) {
+    if (controller.signal.aborted) {
+      return
+    }
+    next = { kind: 'error', code, message: e instanceof ApiError ? e.message : 'The lookup failed.' }
+  }
+  barcode.value = next
+}
+
+function openFromOpenFoodFacts(lookup: OpenFoodFactsLookup, manufacturer: { id: string; name: string } | null, brandText: string): void {
+  closeBarcode()
+  startForm()
+  draft.value = draftFromOpenFoodFacts(lookup, manufacturer)
+  draftManufacturerText.value = brandText
+  draftOpenFoodFacts.value = { missing: lookup.missing, kcalFromKj: lookup.kcalFromKj, unit: lookup.unit }
+  clientErrors.value = {}
+  mode.value = 'create'
+}
+
+/** "Create food with this barcode": the empty form with only the barcode (source Manual). */
+function createWithBarcode(code: string): void {
+  if (retired.value) {
+    return
+  }
+  closeBarcode()
+  openCreate('')
+  draft.value.barcode = code
+}
+
+/** "Type it instead" from the scanner, and Cancel of a lookup: back to the search field. */
+function backToTyping(): void {
+  closeBarcode()
+  void Promise.resolve().then(() => searchBox.value?.focus())
+}
+
+/** A new scan starts: a running lookup or label photo is dropped, so its late answer can't replace the scan. */
+function startScan(): void {
+  closeRecognition()
+  closeBarcode()
 }
 
 onBeforeUnmount(() => {
   healthController.abort()
   closeRecognition()
+  closeBarcode()
+  window.removeEventListener('online', onOnlineChange)
+  window.removeEventListener('offline', onOnlineChange)
 })
 
 /**
@@ -259,7 +424,7 @@ onBeforeUnmount(() => {
  */
 function onSearchEnter(): void {
   // While a photo is read or its result is shown, the list is replaced and Enter does nothing.
-  if (recognition.value) {
+  if (recognition.value || barcode.value) {
     return
   }
   if (createText.value) {
@@ -404,7 +569,8 @@ function retry(): void {
     <template v-if="mode === 'search'">
       <SearchBox ref="searchBox" v-model="query" autofocus :disabled="retired" @enter="onSearchEnter">
         <template #camera>
-          <CameraButton :enabled="recognitionEnabled" :disabled="retired" @photo="onPhoto" />
+          <CameraButton :enabled="recognitionEnabled" :disabled="retired" @start="closeBarcode" @photo="onPhoto" />
+          <BarcodeButton :disabled="retired" @start="startScan" @code="onBarcode" @type="backToTyping" />
         </template>
       </SearchBox>
       <RecognitionResult
@@ -416,12 +582,33 @@ function retry(): void {
         @cancel="typeInstead"
         @type-instead="typeInstead"
       />
+      <BarcodeResult
+        v-else-if="barcode"
+        :state="barcode"
+        :disabled="retired"
+        @cancel="backToTyping"
+        @create="createWithBarcode"
+        @retry="lookUp"
+        @scanned="onBarcode"
+        @type-instead="backToTyping"
+      />
       <template v-else>
         <p v-if="searchError" class="error-text">
           {{ searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message }}
           <button type="button" class="btn btn-small" :disabled="retired" @click="refresh">Retry</button>
         </p>
-        <FoodResultList :items="results" :create-text="createText" :marks="foodMarks" @select="select" @toggle-favorite="toggleFavorite" @create="openCreate" />
+        <FoodResultList
+          :items="results"
+          :create-text="createText"
+          :marks="foodMarks"
+          :barcode="typedBarcode"
+          :online="online"
+          @select="select"
+          @toggle-favorite="toggleFavorite"
+          @create="openCreate"
+          @lookup="lookUp"
+          @create-with-barcode="createWithBarcode"
+        />
         <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted">
           No foods yet. Type a name to create one.
         </p>
@@ -440,6 +627,7 @@ function retry(): void {
         v-model="draft"
         mode="log"
         :manufacturer-text="draftManufacturerText"
+        :open-food-facts="draftOpenFoodFacts"
         :errors="formErrors"
         :busy="busy"
         :lock-food="busy"

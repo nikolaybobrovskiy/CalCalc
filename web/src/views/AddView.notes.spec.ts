@@ -244,7 +244,7 @@ describe('AddView user-test notes', () => {
 // The FoodForm component on its own, for the checkbox and the fraction input in isolation.
 describe('FoodForm standard portion and fraction amount', () => {
   it('keeps the disabled amount in step with the checked standard portion', async () => {
-    const draft: FoodDraft = { name: 'Soup', manufacturer: null, basis: 'Per100g', kcal: '60', protein: '3', fat: '2', carbs: '8', standardPortionGrams: '250', isFavorite: false, source: 'Manual', portions: [], amountGrams: '', amountFraction: 1, standardPortion: false }
+    const draft: FoodDraft = { name: 'Soup', manufacturer: null, basis: 'Per100g', kcal: '60', protein: '3', fat: '2', carbs: '8', standardPortionGrams: '250', isFavorite: false, source: 'Manual', portions: [], barcode: '', amountGrams: '', amountFraction: 1, standardPortion: false }
     const form = mount(FoodForm, { props: { mode: 'log', modelValue: draft } })
     await form.find('[data-test="standard-portion"]').setValue(true)
     await flushPromises()

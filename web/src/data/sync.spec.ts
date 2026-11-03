@@ -13,6 +13,7 @@ import {
   createEntry,
   createManufacturer,
   deleteEntry,
+  findFoodByBarcode,
   getDay,
   getFood,
   listOutbox,
@@ -22,6 +23,7 @@ import {
   updateFood,
 } from './repo'
 import { createSyncEngine, overwriteMessage, PUSH_LIMIT, rejectedMessage, type OverwriteEvent, type RejectedChange, type SyncEngine, type SyncTimers } from './sync'
+import { formErrorsOf, rejectionOf } from './syncStatus'
 import { FakeServer } from './testing/fakeServer'
 
 const TODAY = '2026-11-03'
@@ -617,6 +619,40 @@ describe('sync engine', () => {
 
     expect(engine.state.rejected).toEqual([])
     expect(await getFood(FOOD)).toMatchObject({ name: 'Buckwheat', kcal: 110 })
+  })
+
+  describe('barcodes', () => {
+    it('pushes a food\'s barcode and pulls one set on another device', async () => {
+      const { data } = await createEntry({ id: id(), date: TODAY, foodId: null, newFood: foodInput({ name: 'Kefir 2.5%', barcode: '4600605012345' }), grams: 200, portionFraction: null })
+      await engine.syncNow()
+      expect(server.foods.get(data.foodId!)?.row.barcode).toBe('4600605012345')
+
+      server.addFood({ uid: FOOD, name: 'Milk 3.2%', barcode: '4607001771234' })
+      await engine.syncNow()
+
+      expect((await getFood(FOOD)).barcode).toBe('4607001771234')
+      expect(await findFoodByBarcode('4607001771234')).toMatchObject({ id: FOOD, name: 'Milk 3.2%' })
+      expect(overwritten).toEqual([])
+    })
+
+    it('keeps a food.barcode rejection for Fix, with the error on the barcode field', async () => {
+      server.addFood({ uid: FOOD, name: 'Milk 3.2%' })
+      await engine.syncNow()
+      await updateFood(FOOD, foodInput({ name: 'Milk 3.2%', barcode: '4600605012345' }))
+      server.rejectWhen = (op) => (op.type === 'UpsertFood' ? { 'food.barcode': ['Kefir 2.5% · Danone already has this barcode'] } : null)
+
+      await engine.syncNow()
+
+      const change = rejectionOf(engine.state, `food:${FOOD}`)
+      expect(formErrorsOf(change)).toEqual({ barcode: ['Kefir 2.5% · Danone already has this barcode'] })
+
+      // Clearing the barcode and saving queues the fix, which is sent and applied.
+      server.rejectWhen = null
+      await updateFood(FOOD, foodInput({ name: 'Milk 3.2%', barcode: null }))
+      await engine.syncNow()
+      expect(engine.state.rejected).toEqual([])
+      expect(server.foods.get(FOOD)?.row.barcode).toBeNull()
+    })
   })
 
   describe('status for the screens', () => {

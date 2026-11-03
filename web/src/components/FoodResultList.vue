@@ -4,9 +4,19 @@ import type { SyncMark as Mark } from '@/data/sync'
 import { formatAmount } from '@/lib/nutrition'
 import SyncMark from './SyncMark.vue'
 
-/** `marks`: the sync mark of a food, by food id (see the sync engine's `marks`). */
-defineProps<{ items: FoodSearchItem[]; createText?: string | null; marks?: Record<string, Mark> }>()
-const emit = defineEmits<{ select: [item: FoodSearchItem]; toggleFavorite: [item: FoodSearchItem]; create: [text: string] }>()
+/**
+ * `marks`: the sync mark of a food, by food id (see the sync engine's `marks`). `barcode`: a typed
+ * barcode that no own food has; the list then ends with the Open Food Facts lookup row (greyed
+ * when `online` is false) and "Create food with barcode <code>".
+ */
+defineProps<{ items: FoodSearchItem[]; createText?: string | null; marks?: Record<string, Mark>; barcode?: string | null; online?: boolean }>()
+const emit = defineEmits<{
+  select: [item: FoodSearchItem]
+  toggleFavorite: [item: FoodSearchItem]
+  create: [text: string]
+  lookup: [code: string]
+  createWithBarcode: [code: string]
+}>()
 
 function basisLabel(item: FoodSearchItem): string {
   if (item.basis === 'Per100g') {
@@ -44,6 +54,19 @@ function basisLabel(item: FoodSearchItem): string {
         <span class="name">Create '{{ createText }}'</span>
       </button>
     </li>
+    <template v-if="barcode">
+      <li class="result">
+        <button type="button" class="pick create" :disabled="!online" data-test="barcode-lookup" @click="emit('lookup', barcode)">
+          <span class="name">Look up {{ barcode }} in Open Food Facts</span>
+          <span v-if="!online" class="kcal muted">needs a connection</span>
+        </button>
+      </li>
+      <li class="result">
+        <button type="button" class="pick create" data-test="barcode-create" @click="emit('createWithBarcode', barcode)">
+          <span class="name">Create food with barcode {{ barcode }}</span>
+        </button>
+      </li>
+    </template>
   </ul>
 </template>
 
@@ -93,5 +116,10 @@ function basisLabel(item: FoodSearchItem): string {
   padding-left: var(--space-3);
   color: var(--color-accent);
   font-weight: 600;
+}
+
+.create:disabled {
+  color: var(--color-muted);
+  cursor: default;
 }
 </style>

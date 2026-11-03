@@ -166,7 +166,7 @@ describe('portion defects: Add screen', () => {
 function draftOf(overrides: Partial<FoodDraft> = {}): FoodDraft {
   return {
     name: 'Soup', manufacturer: null, basis: 'PerPortion', kcal: '150', protein: '6', fat: '4', carbs: '20',
-    standardPortionGrams: '250', isFavorite: false, source: 'Manual', portions: [],
+    standardPortionGrams: '250', isFavorite: false, source: 'Manual', portions: [], barcode: '',
     amountGrams: '', amountFraction: 1, standardPortion: false, ...overrides,
   }
 }

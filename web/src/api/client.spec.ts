@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { API_HEADER, ApiError, getServerDay, parseProblem, pushSync, recognize, reloadForNewVersion, setReloadHandler } from './client'
+import { API_HEADER, ApiError, getServerDay, lookupOpenFoodFacts, parseProblem, pushSync, recognize, reloadForNewVersion, setReloadHandler } from './client'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -149,5 +149,65 @@ describe('client', () => {
 
     expect(error.category).toBe('unreadable')
     expect(error.reason).toBe('The serving basis is not stated.')
+  })
+})
+
+describe('Open Food Facts lookup', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function problem(status: number, category: string): Response {
+    return jsonResponse(status, { type: 'about:blank', title: 'Open Food Facts', status, detail: 'details', category, correlationId: 'c1' })
+  }
+
+  it('asks the CalCalc server, not Open Food Facts, and returns the product', async () => {
+    const lookup = {
+      barcode: '3017624010701',
+      proposal: { name: 'Nutella', manufacturer: 'Ferrero', basis: 'Per100g', kcal: 539, protein: 6.3, fat: 30.9, carbs: 57.5 },
+      missing: [], kcalFromKj: false, unit: 'grams',
+    }
+    const fetchMock = vi.fn(async () => jsonResponse(200, lookup))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await lookupOpenFoodFacts('3017624010701')).toEqual({ kind: 'found', lookup })
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe('/api/barcodes/3017624010701/openfoodfacts')
+  })
+
+  it.each([
+    [404, 'not_found', { kind: 'not_found' }],
+    [404, 'disabled', { kind: 'disabled' }],
+    [429, 'rate_limited', { kind: 'rate_limited' }],
+    [504, 'timeout', { kind: 'failed', category: 'timeout' }],
+    [502, 'unreachable', { kind: 'failed', category: 'unreachable' }],
+    [502, 'upstream_error', { kind: 'failed', category: 'upstream_error' }],
+    [502, 'invalid_response', { kind: 'failed', category: 'invalid_response' }],
+  ])('maps %i %s', async (status, category, expected) => {
+    vi.stubGlobal('fetch', vi.fn(async () => problem(status, category)))
+
+    expect(await lookupOpenFoodFacts('4600605012345')).toEqual(expected)
+  })
+
+  it('maps no answer from the CalCalc server', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+
+    expect(await lookupOpenFoodFacts('4600605012345')).toEqual({ kind: 'server_unreachable' })
+  })
+
+  it('maps an invalid code to its message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(400, {
+      title: 'One or more validation errors occurred.', status: 400, errors: { barcode: ["Barcode check digit doesn't match: check the digits"] },
+    })))
+
+    expect(await lookupOpenFoodFacts('4600605012346')).toEqual({ kind: 'error', message: "Barcode check digit doesn't match: check the digits" })
+  })
+
+  it('throws when the request is cancelled', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new DOMException('aborted', 'AbortError') }))
+
+    const error = await lookupOpenFoodFacts('4600605012345', controller.signal).catch((e: unknown) => e)
+    expect((error as ApiError).kind).toBe('aborted')
   })
 })

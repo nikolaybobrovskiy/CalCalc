@@ -2,6 +2,7 @@
 // is stored, so a form shows its field errors at once, keyed like the server's. The server checks
 // again when the change is pushed; a change it rejects reaches the user through the sync engine.
 import type { EntryCreate, EntryUpdate, FoodInput, QuickInput } from '@/api/types'
+import { barcodeMessage, normalizeBarcode } from '@/lib/barcode'
 import { gramsFromFraction, round } from '@/lib/nutrition'
 import { normalizeSearch } from './text'
 
@@ -83,6 +84,11 @@ export function validateFoodInput(errors: FieldErrors, input: FoodInput, prefix 
   }
   if (input.source == null) {
     add(errors, `${prefix}source`, 'Required.')
+  }
+  // The barcode's form here; that no other food has it is checked against the store (repo).
+  const barcode = normalizeBarcode(input.barcode)
+  if (barcode.error) {
+    add(errors, `${prefix}barcode`, barcodeMessage(barcode.error))
   }
 
   let valuesValid = true

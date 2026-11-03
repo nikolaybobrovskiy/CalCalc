@@ -7,6 +7,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '@/api/client'
 import type { FoodInput, FoodView } from '@/api/types'
 import { useToasts } from '@/composables/useToasts'
+import { appSync } from '@/data/appSync'
 import { RETIRED_NOTICE } from '@/lib/leaveWarning'
 import FoodEditView from './FoodEditView.vue'
 
@@ -453,5 +454,66 @@ describe('FoodEditView manufacturer', () => {
     await loadRetry.trigger('click')
     await flushPromises()
     expect(api.getFood).toHaveBeenCalledOnce()
+  })
+})
+
+describe('FoodEditView barcode', () => {
+  const withCode: FoodView = { ...kefir, barcode: '4600605012345' }
+
+  beforeEach(() => {
+    const { dismiss, toasts } = useToasts()
+    toasts.slice().forEach((toast) => dismiss(toast.id))
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    appSync.state.rejected = []
+    vi.clearAllMocks()
+  })
+
+  it('shows the barcode and saves an edited one', async () => {
+    await open(withCode)
+    const field = wrapper.find('[data-test="food-barcode"]')
+    expect((field.element as HTMLInputElement).value).toBe('4600605012345')
+    expect(field.attributes('inputmode')).toBe('numeric')
+
+    await field.setValue('4607001771234')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(api.updateFood.mock.calls[0][1]).toMatchObject({ barcode: '4607001771234' })
+  })
+
+  it('clears the barcode with an empty field', async () => {
+    await open(withCode)
+
+    await wrapper.find('[data-test="food-barcode"]').setValue('')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(api.updateFood.mock.calls[0][1]).toMatchObject({ barcode: null })
+  })
+
+  it('shows the barcode error under the field', async () => {
+    api.updateFood.mockRejectedValueOnce(new ApiError('validation', 'One or more validation errors occurred.', 400, {
+      barcode: ["Barcode check digit doesn't match: check the digits"],
+    }))
+    await open(withCode)
+
+    await wrapper.find('[data-test="food-barcode"]').setValue('4600605012346')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="food-barcode-error"]').text()).toBe("Barcode check digit doesn't match: check the digits")
+  })
+
+  it('shows a rejected change\'s barcode error under the field (Fix)', async () => {
+    appSync.state.rejected = [{
+      opId: 'op-1', itemKey: `food:${withCode.id}`, name: 'Kefir 2.5%', type: 'UpsertFood', date: null, kind: null,
+      errors: { 'food.barcode': ['Kefir 1% · Prostokvashino already has this barcode'] },
+    }]
+    await open(withCode)
+
+    expect(wrapper.find('[data-test="food-barcode-error"]').text()).toBe('Kefir 1% · Prostokvashino already has this barcode')
   })
 })

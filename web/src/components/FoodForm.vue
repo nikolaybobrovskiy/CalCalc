@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import ManufacturerPicker from './ManufacturerPicker.vue'
+import BarcodeButton from './BarcodeButton.vue'
 import type { FoodDraft } from '@/lib/foodDraft'
-import type { NutritionBasis } from '@/api/types'
+import type { NutritionBasis, OpenFoodFactsLookup } from '@/api/types'
 import { formatAmount, formatFraction, parseNumber, portionLabel } from '@/lib/nutrition'
 
 const draft = defineModel<FoodDraft>({ required: true })
@@ -19,7 +20,9 @@ const props = withDefaults(defineProps<{
   lockFood?: boolean
   /** A manufacturer name read from a label that matched none; the picker offers to create it. */
   manufacturerText?: string
-}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false, manufacturerText: '' })
+  /** Set when the form was filled from Open Food Facts: the note and the field marks. */
+  openFoodFacts?: Pick<OpenFoodFactsLookup, 'missing' | 'kcalFromKj' | 'unit'> | null
+}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false, manufacturerText: '', openFoodFacts: null })
 const emit = defineEmits<{
   save: []
   /** True while the manufacturer picker is creating one or holds text that is not a chosen manufacturer. */
@@ -36,6 +39,30 @@ watch(blocked, (value) => emit('blocked', value), { immediate: true })
 
 function err(key: string): string[] {
   return props.errors[key] ?? []
+}
+
+/** A field Open Food Facts had no value for. */
+function notInOff(key: string): boolean {
+  return props.openFoodFacts?.missing.includes(key) ?? false
+}
+
+const offUnitNote = computed(() => {
+  switch (props.openFoodFacts?.unit) {
+    case 'volume':
+      return "Open Food Facts gives this product's values per 100 ml; enter them per 100 g from the package."
+    case 'unknown':
+      return "Open Food Facts doesn't say whether the values are per 100 g or per 100 ml; enter them per 100 g from the package."
+    default:
+      return null
+  }
+})
+
+function onScanned(code: string): void {
+  draft.value.barcode = code
+}
+
+function focusBarcode(): void {
+  void nextTick(() => document.getElementById('food-barcode')?.focus())
 }
 
 function setBasis(basis: NutritionBasis): void {
@@ -140,10 +167,15 @@ const NUTRIENTS = [
 
 <template>
   <form class="food-form" novalidate @submit.prevent="submit">
+    <p v-if="openFoodFacts" class="off-note" data-test="off-note">
+      From Open Food Facts: check the values against the package.
+      <template v-if="offUnitNote"><br />{{ offUnitNote }}</template>
+    </p>
     <fieldset class="food-fields" :disabled="lockFood">
       <div class="field">
         <label for="food-name">Name</label>
         <input id="food-name" v-model="draft.name" class="input" :class="{ invalid: err('name').length }" type="text" maxlength="200" data-test="food-name" />
+        <span v-if="notInOff('name')" class="muted small" data-test="off-missing-name">not in Open Food Facts</span>
         <span v-for="m in err('name')" :key="m" class="field-error">{{ m }}</span>
       </div>
 
@@ -156,7 +188,27 @@ const NUTRIENTS = [
           @busy="manufacturerBusy = $event"
           @unresolved="manufacturerUnresolved = $event"
         />
+        <span v-if="notInOff('manufacturer')" class="muted small" data-test="off-missing-manufacturer">not in Open Food Facts</span>
         <span v-if="manufacturerUnresolved && !manufacturerBusy" class="muted small">Pick a manufacturer from the list, create it, or clear the field.</span>
+      </div>
+
+      <div class="field">
+        <label for="food-barcode">Barcode (optional)</label>
+        <div class="row barcode">
+          <input
+            id="food-barcode"
+            v-model="draft.barcode"
+            class="input"
+            :class="{ invalid: err('barcode').length }"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            maxlength="20"
+            data-test="food-barcode"
+          />
+          <BarcodeButton :disabled="lockFood" label="Scan the barcode into this field" @code="onScanned" @type="focusBarcode" />
+        </div>
+        <span v-for="m in err('barcode')" :key="m" class="field-error" data-test="food-barcode-error">{{ m }}</span>
       </div>
 
       <div class="field">
@@ -185,6 +237,8 @@ const NUTRIENTS = [
             autocomplete="off"
             :data-test="`food-${n.key}`"
           />
+          <span v-if="n.key === 'kcal' && openFoodFacts?.kcalFromKj && !notInOff('kcal')" class="muted small" data-test="off-kcal-from-kj">worked out from kJ</span>
+          <span v-if="notInOff(n.key)" class="muted small" :data-test="`off-missing-${n.key}`">not in Open Food Facts</span>
           <span v-for="m in err(n.key)" :key="m" class="field-error">{{ m }}</span>
         </div>
       </div>
@@ -292,6 +346,20 @@ const NUTRIENTS = [
   padding: 0;
   border: none;
   min-width: 0;
+}
+
+.off-note {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--color-accent);
+}
+
+.barcode {
+  flex-wrap: nowrap;
+}
+
+.barcode .input {
+  flex: 1;
 }
 
 .small {

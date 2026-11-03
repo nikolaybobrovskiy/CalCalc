@@ -21,6 +21,7 @@ import type {
   ServerEntryView,
 } from '@/api/types'
 import { addDays, todayLocal } from '@/lib/date'
+import { normalizeBarcode, queryCodes } from '@/lib/barcode'
 import { forEntry, forPortionFraction, gramsFromFraction, per100g } from '@/lib/nutrition'
 import { newUuid } from '@/lib/uuid'
 import { notifyLocalWrite } from './changes'
@@ -131,6 +132,7 @@ export function foodState(food: LocalFood): FoodState {
     isArchived: food.isArchived,
     source: food.source,
     portions: food.portions.map((p) => ({ uid: p.uid, name: p.name, grams: p.grams })),
+    barcode: food.barcode ?? null,
   }
 }
 
@@ -226,6 +228,7 @@ function toSearchItem(food: LocalFood, makers: Map<string, string>): FoodSearchI
     carbs: food.carbs,
     standardPortionGrams: food.standardPortionGrams,
     portions: food.portions.map((p) => ({ id: p.uid, name: p.name, grams: p.grams })),
+    barcode: food.barcode ?? null,
   }
 }
 
@@ -419,6 +422,39 @@ function applyFoodInput(food: LocalFood, input: FoodInput): void {
   food.isFavorite = input.isFavorite
   food.source = input.source!
   food.portions = input.portions.map((p) => ({ uid: p.id ?? newUuid(), name: p.name!.trim(), grams: p.grams! }))
+  food.barcode = normalizeBarcode(input.barcode).code
+}
+
+/** The foods that are not archived with one of `codes`, other than `exceptUid`. */
+async function foodsWithBarcode(tx: ReadTx | WriteTx, codes: string[], exceptUid: string | null = null): Promise<LocalFood[]> {
+  const found: LocalFood[] = []
+  for (const code of codes) {
+    for (const food of await tx.objectStore('foods').index('barcode').getAll(code)) {
+      if (!food.isArchived && food.uid !== exceptUid && !found.some((f) => f.uid === food.uid)) {
+        found.push(food)
+      }
+    }
+  }
+  return found
+}
+
+/**
+ * A barcode must not be on another food that is not archived (design: Barcodes); the message
+ * names that food, like the server's. An archived food being written is not checked, as on the
+ * server. Skipped when the barcode itself is already reported.
+ */
+async function checkBarcodeUnique(
+  tx: WriteTx, input: FoodInput, selfUid: string | null, selfArchived: boolean, errors: FieldErrors, key: string,
+): Promise<void> {
+  const code = normalizeBarcode(input.barcode).code
+  if (code == null || selfArchived || errors[key]) {
+    return
+  }
+  const [other] = sortFoods(await foodsWithBarcode(tx, [code], selfUid), '')
+  if (other) {
+    const maker = other.manufacturerUid ? (await tx.objectStore('manufacturers').get(other.manufacturerUid))?.name : undefined
+    addError(errors, key, `${maker ? `${other.name} · ${maker}` : other.name} already has this barcode`)
+  }
 }
 
 function newFoodRow(now: string): LocalFood {
@@ -440,6 +476,7 @@ function newFoodRow(now: string): LocalFood {
     isArchived: false,
     editedAt: now,
     portions: [],
+    barcode: null,
   }
 }
 
@@ -558,6 +595,7 @@ export async function createEntry(body: EntryCreate, _signal?: AbortSignal): Pro
     } else if (body.newFood != null && body.foodId == null) {
       await checkManufacturer(tx, body.newFood.manufacturerId, null, errors, 'newFood.manufacturerId')
       checkPortionIds(null, body.newFood, errors, 'newFood.')
+      await checkBarcodeUnique(tx, body.newFood, null, false, errors, 'newFood.barcode')
       if (!hasErrors(errors)) {
         food = newFoodRow(now)
         applyFoodInput(food, body.newFood)
@@ -729,9 +767,32 @@ export async function deleteEntry(id: string, signal?: AbortSignal): Promise<voi
 // ---- foods ----------------------------------------------------------------------------------
 
 /**
+ * The item 17 order: favourites first, then names that start with the query, then use count, last
+ * use (newest first, never used last), name and uid.
+ */
+function sortFoods(foods: LocalFood[], query: string): LocalFood[] {
+  const rank = (f: LocalFood): [number, number] => [f.isFavorite ? 0 : 1, f.searchName.startsWith(query) ? 0 : 1]
+  return foods.sort((a, b) => {
+    const [fa, sa] = rank(a)
+    const [fb, sb] = rank(b)
+    if (fa !== fb) return fa - fb
+    if (sa !== sb) return sa - sb
+    if (a.useCount !== b.useCount) return b.useCount - a.useCount
+    if (a.lastUsedAt !== b.lastUsedAt) {
+      if (a.lastUsedAt == null) return 1
+      if (b.lastUsedAt == null) return -1
+      return a.lastUsedAt < b.lastUsedAt ? 1 : -1
+    }
+    if (a.name !== b.name) return a.name < b.name ? -1 : 1
+    return a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0
+  })
+}
+
+/**
  * Food search with the order of item 17: not archived; the normalised query in the food's or its
  * manufacturer's name (an empty query lists everything); favourites first, then names that start
- * with the query, then use count, last use (newest first, never used last) and name.
+ * with the query, then use count, last use (newest first, never used last) and name. When the query
+ * is a barcode (design: Barcodes, typing a barcode), the food with that barcode comes first.
  */
 export async function searchFoods(q: string, limit = 20, _signal?: AbortSignal): Promise<FoodSearchItem[]> {
   const query = normalizeSearch(q ?? '')
@@ -740,25 +801,24 @@ export async function searchFoods(q: string, limit = 20, _signal?: AbortSignal):
     const makers = await tx.objectStore('manufacturers').getAll()
     const makerNames = new Map(makers.map((m) => [m.uid, m.name]))
     const makerSearch = new Map(makers.map((m) => [m.uid, m.searchName]))
-    const foods = (await tx.objectStore('foods').getAll()).filter((f) => !f.isArchived && (query === ''
+    const byBarcode = sortFoods(await foodsWithBarcode(tx, queryCodes(q)), query)
+    const matched = new Set(byBarcode.map((f) => f.uid))
+    const foods = sortFoods((await tx.objectStore('foods').getAll()).filter((f) => !f.isArchived && !matched.has(f.uid) && (query === ''
       || f.searchName.includes(query)
-      || (f.manufacturerUid != null && (makerSearch.get(f.manufacturerUid) ?? '').includes(query))))
-    const rank = (f: LocalFood): [number, number] => [f.isFavorite ? 0 : 1, f.searchName.startsWith(query) ? 0 : 1]
-    foods.sort((a, b) => {
-      const [fa, sa] = rank(a)
-      const [fb, sb] = rank(b)
-      if (fa !== fb) return fa - fb
-      if (sa !== sb) return sa - sb
-      if (a.useCount !== b.useCount) return b.useCount - a.useCount
-      if (a.lastUsedAt !== b.lastUsedAt) {
-        if (a.lastUsedAt == null) return 1
-        if (b.lastUsedAt == null) return -1
-        return a.lastUsedAt < b.lastUsedAt ? 1 : -1
-      }
-      if (a.name !== b.name) return a.name < b.name ? -1 : 1
-      return a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0
-    })
-    return foods.slice(0, take).map((f) => toSearchItem(f, makerNames))
+      || (f.manufacturerUid != null && (makerSearch.get(f.manufacturerUid) ?? '').includes(query)))), query)
+    return [...byBarcode, ...foods].slice(0, take).map((f) => toSearchItem(f, makerNames))
+  })
+}
+
+/**
+ * The food that is not archived with this normalised barcode, first in the item 17 order when a
+ * pull brought more than one; null when there is none. Reads only the device's copy, so it works
+ * offline.
+ */
+export async function findFoodByBarcode(code: string, _signal?: AbortSignal): Promise<FoodSearchItem | null> {
+  return readTx(async (tx) => {
+    const [food] = sortFoods(await foodsWithBarcode(tx, [code]), '')
+    return food ? toSearchItem(food, await manufacturerNames(tx)) : null
   })
 }
 
@@ -798,6 +858,7 @@ export function updateFood(id: string, input: FoodInput, _signal?: AbortSignal):
     validateFoodInput(errors, input)
     await checkManufacturer(tx, input.manufacturerId, food.manufacturerUid, errors, 'manufacturerId')
     checkPortionIds(food, input, errors, '')
+    await checkBarcodeUnique(tx, input, food.uid, food.isArchived, errors, 'barcode')
     if (hasErrors(errors)) {
       throw validationError(errors)
     }

@@ -7,7 +7,7 @@
 // that GUID as text. Entry ids are client GUIDs as before.
 
 export type NutritionBasis = 'Per100g' | 'PerPortion'
-export type FoodSource = 'Manual' | 'Label' | 'Estimate'
+export type FoodSource = 'Manual' | 'Label' | 'Estimate' | 'OpenFoodFacts'
 
 export interface NutritionValues {
   kcal: number
@@ -37,6 +37,8 @@ export interface FoodSearchItem {
   carbs: number
   standardPortionGrams: number | null
   portions: PortionDto[]
+  /** The product barcode in its stored form (8 or 13 digits); null or missing when none. */
+  barcode?: string | null
 }
 
 export interface FoodView extends FoodSearchItem {
@@ -57,6 +59,8 @@ export interface FoodInput {
   isFavorite: boolean
   source: FoodSource | null
   portions: PortionDto[]
+  /** The barcode as typed; empty or null for none. A missing field is read as null. */
+  barcode?: string | null
 }
 
 export interface ManufacturerView {
@@ -143,6 +147,34 @@ export interface HealthView {
   database: 'ok' | 'error'
   /** The Hermes settings are complete, so the camera button shows. */
   recognitionEnabled: boolean
+  /** The Open Food Facts lookup by barcode is on. */
+  openFoodFactsEnabled?: boolean
+}
+
+// ---- Open Food Facts lookup (design: Barcodes) ------------------------------------------------
+
+/** The proposal for the create form; basis is always per 100 g, any other field may be null. */
+export interface OpenFoodFactsProposal {
+  name: string | null
+  manufacturer: string | null
+  basis: NutritionBasis
+  kcal: number | null
+  protein: number | null
+  fat: number | null
+  carbs: number | null
+}
+
+/** `GET /api/barcodes/{barcode}/openfoodfacts` found the product. */
+export interface OpenFoodFactsLookup {
+  /** The normalised requested code. */
+  barcode: string
+  proposal: OpenFoodFactsProposal
+  /** The proposal fields that are null: `name`, `manufacturer`, `kcal`, `protein`, `fat`, `carbs`. */
+  missing: string[]
+  /** The kcal value was worked out from kJ. */
+  kcalFromKj: boolean
+  /** `grams`: the values are per 100 g; `volume` or `unknown`: the values are left out. */
+  unit: 'grams' | 'volume' | 'unknown'
 }
 
 // ---- label recognition (design items 50, 54) ------------------------------------------------
@@ -221,6 +253,8 @@ export interface FoodSync {
   isArchived: boolean
   editedAt: string
   portions: PortionSync[]
+  /** Missing in rows stored by an older app version: read as null. */
+  barcode?: string | null
 }
 
 export type EntryKind = 'Food' | 'Quick'
@@ -285,6 +319,7 @@ export interface FoodState {
   isArchived: boolean
   source: FoodSource
   portions: PortionSync[]
+  barcode: string | null
 }
 
 /** The whole entry after a change: a food entry with its snapshot, or a quick entry with `quick`. */

@@ -214,6 +214,7 @@ function sameFood(sent: FoodState, row: FoodSync): boolean {
     && row.isFavorite === sent.isFavorite
     && row.isArchived === sent.isArchived
     && row.source === sent.source
+    && same(row.barcode ?? null, sent.barcode ?? null)
     && samePortions(sent.portions, row.portions)
 }
 

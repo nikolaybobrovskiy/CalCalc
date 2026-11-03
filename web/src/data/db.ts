@@ -8,7 +8,8 @@ import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from '
 import type { EntrySync, FoodSync, ManufacturerSync, PushOp, SyncOpType } from '@/api/types'
 
 export const DB_NAME = 'calcalc'
-const DB_VERSION = 1
+/** 1: the first stores; 2: the `barcode` index on foods. */
+export const DB_VERSION = 2
 
 export interface LocalManufacturer extends ManufacturerSync {
   /** The name normalised for search and for the unique-name rule (see lib text normalisation). */
@@ -94,7 +95,7 @@ export interface AppliedChange {
 
 export interface CalCalcDb extends DBSchema {
   manufacturers: { key: string; value: LocalManufacturer; indexes: { searchName: string } }
-  foods: { key: string; value: LocalFood; indexes: { manufacturerUid: string } }
+  foods: { key: string; value: LocalFood; indexes: { manufacturerUid: string; barcode: string } }
   entries: { key: string; value: LocalEntry; indexes: { date: string } }
   outbox: { key: number; value: OutboxRecord; indexes: { itemKey: string; opId: string } }
   shadows: { key: string; value: ShadowRecord }
@@ -108,18 +109,27 @@ let opening: Promise<IDBPDatabase<CalCalcDb>> | null = null
 /** The open database; opened on first use. */
 export function getLocalDb(): Promise<IDBPDatabase<CalCalcDb>> {
   opening ??= openDB<CalCalcDb>(DB_NAME, DB_VERSION, {
-    upgrade(db) {
-      const manufacturers = db.createObjectStore('manufacturers', { keyPath: 'uid' })
-      manufacturers.createIndex('searchName', 'searchName')
-      const foods = db.createObjectStore('foods', { keyPath: 'uid' })
-      foods.createIndex('manufacturerUid', 'manufacturerUid')
-      const entries = db.createObjectStore('entries', { keyPath: 'id' })
-      entries.createIndex('date', 'date')
-      const outbox = db.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true })
-      outbox.createIndex('itemKey', 'itemKey')
-      outbox.createIndex('opId', 'opId', { unique: true })
-      db.createObjectStore('shadows', { keyPath: 'itemKey' })
-      db.createObjectStore('meta')
+    upgrade(db, oldVersion, _newVersion, tx) {
+      if (oldVersion < 1) {
+        const manufacturers = db.createObjectStore('manufacturers', { keyPath: 'uid' })
+        manufacturers.createIndex('searchName', 'searchName')
+        const foods = db.createObjectStore('foods', { keyPath: 'uid' })
+        foods.createIndex('manufacturerUid', 'manufacturerUid')
+        const entries = db.createObjectStore('entries', { keyPath: 'id' })
+        entries.createIndex('date', 'date')
+        const outbox = db.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true })
+        outbox.createIndex('itemKey', 'itemKey')
+        outbox.createIndex('opId', 'opId', { unique: true })
+        db.createObjectStore('shadows', { keyPath: 'itemKey' })
+        db.createObjectStore('meta')
+      }
+      if (oldVersion < 2) {
+        // Not unique: a pull can bring another food with a code while this device's own change of
+        // a food with that code still waits (design: Barcodes, Sync). Rows without a barcode (null
+        // or missing) are not valid keys and stay out of the index; existing foods are read as
+        // having none until they are next written.
+        tx.objectStore('foods').createIndex('barcode', 'barcode')
+      }
     },
     blocking() {
       // A newer version of the app wants to upgrade the database in another tab: let it.

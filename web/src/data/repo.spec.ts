@@ -2,16 +2,18 @@
 // work without the server, and every write leaves an operation in the outbox for the next sync.
 import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
+import { openDB } from 'idb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/client'
 import type { FoodInput } from '@/api/types'
-import { closeLocalDb, getLocalDb } from './db'
+import { closeLocalDb, DB_NAME, DB_VERSION, getLocalDb } from './db'
 import {
   archiveFood,
   configureRepo,
   createEntry,
   createManufacturer,
   deleteEntry,
+  findFoodByBarcode,
   getDay,
   getFood,
   listOutbox,
@@ -337,5 +339,112 @@ describe('local repository', () => {
   it('opens one database with the stores of the design', async () => {
     const db = await getLocalDb()
     expect([...db.objectStoreNames].sort()).toEqual(['entries', 'foods', 'manufacturers', 'meta', 'outbox', 'shadows'])
+  })
+
+  describe('barcodes', () => {
+    const KEFIR_CODE = '4600605012345'
+
+    it('finds a food by its barcode from the device copy, offline', async () => {
+      configureRepo({ isOnline: () => false })
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+      const foodId = await logNewFood(foodInput({ name: 'Kefir 2.5%', barcode: '4600 6050 12345' }))
+
+      const found = await findFoodByBarcode(KEFIR_CODE)
+
+      expect(found).toMatchObject({ id: foodId, name: 'Kefir 2.5%', barcode: KEFIR_CODE })
+      expect(fetchMock).not.toHaveBeenCalled()
+      const ops = await listOutbox()
+      expect(ops[0].op.food?.barcode).toBe(KEFIR_CODE)
+      configureRepo({ isOnline: () => navigator.onLine })
+    })
+
+    it('skips an archived food', async () => {
+      const foodId = await logNewFood(foodInput({ name: 'Kefir 2.5%', barcode: KEFIR_CODE }))
+      await archiveFood(foodId)
+
+      expect(await findFoodByBarcode(KEFIR_CODE)).toBeNull()
+    })
+
+    it('refuses a second food with the same barcode and names the first', async () => {
+      const danone = await createManufacturer('Danone')
+      await logNewFood(foodInput({ name: 'Kefir 2.5%', manufacturerId: danone.id, barcode: KEFIR_CODE }))
+
+      const error = await createEntry({ id: id(), date: TODAY, foodId: null, newFood: foodInput({ name: 'Kefir 1%', barcode: KEFIR_CODE }), grams: 200, portionFraction: null })
+        .catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ApiError)
+      expect((error as ApiError).fieldErrors['newFood.barcode']).toEqual(['Kefir 2.5% · Danone already has this barcode'])
+      expect((await searchFoods('Kefir 1%')).length).toBe(0)
+    })
+
+    it('allows the barcode on a new food once the old one is archived', async () => {
+      const oldId = await logNewFood(foodInput({ name: 'Kefir 2.5%', barcode: KEFIR_CODE }))
+      await archiveFood(oldId)
+
+      const newId = await logNewFood(foodInput({ name: 'Kefir 2.5% new recipe', barcode: KEFIR_CODE }))
+
+      expect((await findFoodByBarcode(KEFIR_CODE))?.id).toBe(newId)
+    })
+
+    it('checks the barcode on a food edit, clears it with an empty value, and refuses a wrong check digit', async () => {
+      const kefir = await logNewFood(foodInput({ name: 'Kefir 2.5%', barcode: KEFIR_CODE }))
+      const milk = await logNewFood(foodInput({ name: 'Milk 3.2%' }))
+
+      const taken = await updateFood(milk, foodInput({ name: 'Milk 3.2%', barcode: KEFIR_CODE })).catch((e: unknown) => e)
+      expect((taken as ApiError).fieldErrors.barcode).toEqual(['Kefir 2.5% already has this barcode'])
+
+      const wrong = await updateFood(milk, foodInput({ name: 'Milk 3.2%', barcode: '4600605012346' })).catch((e: unknown) => e)
+      expect((wrong as ApiError).fieldErrors.barcode).toEqual(["Barcode check digit doesn't match: check the digits"])
+
+      await updateFood(kefir, foodInput({ name: 'Kefir 2.5%', barcode: null }))
+      expect(await findFoodByBarcode(KEFIR_CODE)).toBeNull()
+      await updateFood(milk, foodInput({ name: 'Milk 3.2%', barcode: '036000291452' }))
+      expect((await getFood(milk)).barcode).toBe('0036000291452')
+    })
+
+    it('lists the barcode match first in the device search, before a favourite', async () => {
+      // The favourite's name holds the typed digits too, so both match the query.
+      const favourite = await logNewFood(foodInput({ name: 'Yoghurt 4600605012345 batch', isFavorite: true }))
+      const kefir = await logNewFood(foodInput({ name: 'Kefir 2.5%', barcode: KEFIR_CODE }))
+
+      const results = await searchFoods(KEFIR_CODE)
+      expect(results.map((r) => r.id)).toEqual([kefir, favourite])
+
+      const upcE = await logNewFood(foodInput({ name: 'Gum', barcode: '0042100005264' }))
+      expect((await searchFoods('04252614')).map((r) => r.id)).toEqual([upcE])
+    })
+
+    it('keeps existing foods when the store is upgraded to the barcode index', async () => {
+      await closeLocalDb()
+      vi.stubGlobal('indexedDB', new IDBFactory())
+      // A device copy as version 1 of the app left it: no barcode index, foods without the field.
+      const v1 = await openDB(DB_NAME, 1, {
+        upgrade(db) {
+          db.createObjectStore('manufacturers', { keyPath: 'uid' }).createIndex('searchName', 'searchName')
+          db.createObjectStore('foods', { keyPath: 'uid' }).createIndex('manufacturerUid', 'manufacturerUid')
+          db.createObjectStore('entries', { keyPath: 'id' }).createIndex('date', 'date')
+          const outbox = db.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true })
+          outbox.createIndex('itemKey', 'itemKey')
+          outbox.createIndex('opId', 'opId', { unique: true })
+          db.createObjectStore('shadows', { keyPath: 'itemKey' })
+          db.createObjectStore('meta')
+        },
+      })
+      await v1.put('foods', {
+        uid: 'a0000000-0000-4000-8000-000000000001', name: 'Buckwheat', searchName: 'buckwheat', manufacturerUid: null, isFavorite: false,
+        basis: 'Per100g', kcal: 110, protein: 4.2, fat: 1.1, carbs: 21.3, standardPortionGrams: null, source: 'Manual', useCount: 3,
+        lastUsedAt: null, isArchived: false, editedAt: '2026-11-01T08:00:00Z', portions: [],
+      })
+      v1.close()
+
+      const db = await getLocalDb()
+
+      expect(db.version).toBe(DB_VERSION)
+      expect([...db.transaction('foods').store.indexNames]).toContain('barcode')
+      const [food] = await searchFoods('buck')
+      expect(food).toMatchObject({ name: 'Buckwheat', kcal: 110, barcode: null })
+      expect(await findFoodByBarcode(KEFIR_CODE)).toBeNull()
+    })
   })
 })

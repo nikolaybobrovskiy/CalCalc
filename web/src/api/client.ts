@@ -1,6 +1,16 @@
 // HTTP layer: a fetch wrapper that sends the API version header, reloads the page when the
 // server says this bundle is out of date, and turns errors into one ApiError shape.
-import type { EntryUpdate, HealthView, PushOp, RecognitionView, ServerDayView, ServerEntryView, SyncPullView, SyncPushView } from './types'
+import type {
+  EntryUpdate,
+  HealthView,
+  OpenFoodFactsLookup,
+  PushOp,
+  RecognitionView,
+  ServerDayView,
+  ServerEntryView,
+  SyncPullView,
+  SyncPushView,
+} from './types'
 
 export const API_HEADER = 'X-CalCalc-Api'
 
@@ -191,7 +201,7 @@ const enc = encodeURIComponent
 
 // The screens read and write the device's copy (src/data/repo.ts), which the sync engine keeps in
 // step with the server. The app itself calls only these endpoints: sync, health, label recognition,
-// and for days older than the device keeps, the day, entry update and entry delete endpoints
+// the Open Food Facts lookup, and for days older than the device keeps, the day, entry update and entry delete endpoints
 // (online only). The other food, manufacturer and entry endpoints stay on the server for curl and tests.
 
 /** A day from the server, for days older than the device keeps (see src/data/repo.ts). */
@@ -221,4 +231,47 @@ export const recognize = async (image: Blob, signal?: AbortSignal): Promise<Reco
   const body = new FormData()
   body.append('image', image, 'label.jpg')
   return (await request<RecognitionView>('POST', '/api/recognitions', body, signal)).data
+}
+
+// Open Food Facts lookup (design: Barcodes)
+
+/**
+ * The lookup's outcome by the server's status and `category`:
+ * - `found`: the product, as a proposal for the create form;
+ * - `not_found`, `disabled`, `rate_limited`: as the categories say;
+ * - `failed`: Open Food Facts didn't answer usably (`timeout`, `unreachable`, `upstream_error`,
+ *   `invalid_response`);
+ * - `server_unreachable`: no answer from the CalCalc server itself;
+ * - `error`: anything else (an invalid code, an unexpected answer), with its message.
+ * A cancelled request throws `ApiError` `aborted`, and a version mismatch `reload`.
+ */
+export type OpenFoodFactsResult =
+  | { kind: 'found'; lookup: OpenFoodFactsLookup }
+  | { kind: 'not_found' | 'disabled' | 'rate_limited' | 'server_unreachable' }
+  | { kind: 'failed'; category: string }
+  | { kind: 'error'; message: string }
+
+const OFF_FAILURES = new Set(['timeout', 'unreachable', 'upstream_error', 'invalid_response'])
+
+export async function lookupOpenFoodFacts(code: string, signal?: AbortSignal): Promise<OpenFoodFactsResult> {
+  try {
+    const { data } = await request<OpenFoodFactsLookup>('GET', `/api/barcodes/${enc(code)}/openfoodfacts`, undefined, signal)
+    return { kind: 'found', lookup: data }
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.kind === 'aborted' || error.kind === 'reload') {
+      throw error
+    }
+    if (error.kind === 'unreachable') {
+      return { kind: 'server_unreachable' }
+    }
+    const category = error.category
+    if (category === 'not_found' || category === 'disabled' || category === 'rate_limited') {
+      return { kind: category }
+    }
+    if (category && OFF_FAILURES.has(category)) {
+      return { kind: 'failed', category }
+    }
+    const field = error.fieldErrors.barcode?.[0]
+    return { kind: 'error', message: field ?? error.message }
+  }
 }

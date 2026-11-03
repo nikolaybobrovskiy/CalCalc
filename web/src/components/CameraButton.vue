@@ -4,11 +4,13 @@ import { ref } from 'vue'
 // The camera icon in the search field (design item 53): the phone opens its camera, a desktop
 // browser its file picker. Hidden when label recognition is not configured.
 defineProps<{ enabled: boolean; disabled?: boolean }>()
-const emit = defineEmits<{ photo: [file: File] }>()
+/** `start`: the tap that opens the camera or file picker; `photo`: the picked photo. */
+const emit = defineEmits<{ start: []; photo: [file: File] }>()
 
 const input = ref<HTMLInputElement | null>(null)
 
 function open(): void {
+  emit('start')
   input.value?.click()
 }
 

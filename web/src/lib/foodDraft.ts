@@ -1,5 +1,5 @@
 // The food form's editable state (text as typed) and its conversion to a FoodInput body.
-import type { FoodInput, FoodSource, FoodView, ManufacturerView, NutritionBasis } from '@/api/types'
+import type { FoodInput, FoodSource, FoodView, ManufacturerView, NutritionBasis, OpenFoodFactsLookup } from '@/api/types'
 import { formatAmount, parseNumber } from './nutrition'
 
 export interface PortionDraft {
@@ -20,6 +20,8 @@ export interface FoodDraft {
   isFavorite: boolean
   source: FoodSource
   portions: PortionDraft[]
+  /** The barcode as typed or scanned; empty for none. */
+  barcode: string
   /** Log mode only: grams eaten (a per-100 g food, or a per-portion food with a weight, typed as grams). */
   amountGrams: string
   /** Log mode only: the amount as a fraction of the portion, for a per-portion food with no weight. Default 1. */
@@ -41,6 +43,7 @@ export function emptyDraft(name = ''): FoodDraft {
     isFavorite: false,
     source: 'Manual',
     portions: [],
+    barcode: '',
     amountGrams: '',
     amountFraction: 1,
     standardPortion: false,
@@ -64,6 +67,7 @@ export function draftFromFood(food: FoodView, manufacturer: ManufacturerView | n
     isFavorite: food.isFavorite,
     source: food.source,
     portions: food.portions.map((p) => ({ id: p.id, name: p.name ?? '', gramsText: text(p.grams) })),
+    barcode: food.barcode ?? '',
     amountGrams: '',
     amountFraction: 1,
     standardPortion: false,
@@ -101,8 +105,34 @@ export function draftToInput(draft: FoodDraft): { input: FoodInput; errors: Reco
       name: p.name.trim() === '' ? null : p.name.trim(),
       grams: number(`portions[${i}].grams`, p.gramsText),
     })),
+    barcode: draft.barcode.trim() === '' ? null : draft.barcode.trim(),
   }
   return { input, errors }
+}
+
+/** The value as Open Food Facts gave it (already rounded to 1 decimal by the server). */
+function offText(value: number | null): string {
+  return value == null ? '' : String(value)
+}
+
+/**
+ * The new-food form filled from an Open Food Facts product (`source = OpenFoodFacts`, per 100 g,
+ * with the barcode). The manufacturer is the device's one with the brand's name; a brand with no
+ * match is left to the picker's "Create '<brand>'" option (see the add screen).
+ */
+export function draftFromOpenFoodFacts(lookup: OpenFoodFactsLookup, manufacturer: ManufacturerView | null): FoodDraft {
+  const p = lookup.proposal
+  return {
+    ...emptyDraft(p.name?.trim() ?? ''),
+    manufacturer,
+    basis: 'Per100g',
+    kcal: offText(p.kcal),
+    protein: offText(p.protein),
+    fat: offText(p.fat),
+    carbs: offText(p.carbs),
+    source: 'OpenFoodFacts',
+    barcode: lookup.barcode,
+  }
 }
 
 /**

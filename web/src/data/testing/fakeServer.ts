@@ -174,6 +174,7 @@ export class FakeServer {
       lastUsedAt: null,
       isArchived: false,
       portions: [],
+      barcode: null,
       ...food,
       editedAt,
     }

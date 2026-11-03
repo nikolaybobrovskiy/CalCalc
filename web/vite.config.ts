@@ -29,6 +29,9 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // The app shell, including the barcode reader's .wasm (code, about 0.95 MB), so that a scan
+        // of an own food works offline even on a device that never scanned online.
+        globPatterns: ['**/*.{js,css,html,wasm}'],
         // App shell only: API calls always go to the network, nothing is cached at runtime.
         navigateFallbackDenylist: [/^\/api/],
         runtimeCaching: [],
