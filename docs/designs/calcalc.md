@@ -78,7 +78,10 @@ way packages print it — per 100 g, or per portion with the portion weight.
 *   Meal types (breakfast / lunch / dinner / supper).
 *   Goals, limits, charts, week or month history screens.
 *   Importing FKN history.
-*   Public food databases (Open Food Facts, USDA) and barcode scanning.
+*   Public food databases as a catalogue to browse or import (USDA, a bulk
+    Open Food Facts import). Since the Barcodes addition, one product at a
+    time can be looked up in Open Food Facts by its barcode, and the result
+    is only a prefilled form (see Barcodes).
 *   Recipes built from ingredients with yield calculation.
 *   Plate-photo nutrition estimates in stages 1 and 2 (optional stage 3).
 *   Choosing or testing how the phone reaches the PC — the user handles this
@@ -152,6 +155,21 @@ way packages print it — per 100 g, or per portion with the portion weight.
     fails or times out, the user sees an error and can continue with manual
     search; nothing is saved.
 
+### CUJ 7 (barcodes): Log a packaged product by its barcode
+
+*   **Given**: The user holds a yogurt with barcode `4600605012345`.
+*   **When**: The user taps Add, taps the barcode icon next to the search
+    field and points the camera at the barcode.
+*   **Then**: If one of the user's foods has that barcode, it is picked as
+    if tapped in the results and the amount panel opens; this works offline.
+    Otherwise CalCalc asks Open Food Facts through the server and opens the
+    create form prefilled with the product's name, manufacturer, per-100 g
+    values and the barcode; the user checks the values, enters the amount
+    and saves food and entry together. Nothing is saved before that. Offline,
+    or when the product is unknown, the user is told so and can create the
+    food with the barcode filled in. Typing the 13 digits into the search
+    field finds the same food.
+
 ## Technical Plan (Architecture)
 
 ### Components
@@ -200,7 +218,8 @@ way packages print it — per 100 g, or per portion with the portion weight.
 | `Basis` | `Per100g` or `PerPortion` |
 | `Kcal`, `Protein`, `Fat`, `Carbs` | values **as printed**, for the stated basis |
 | `StandardPortionGrams` | weight of the standard portion; optional for both bases. A `PerPortion` food may have none: it is then logged by portion fraction only (see Entry) |
-| `Source` | `Manual`, `Label`, `Estimate` |
+| `Barcode` | optional product barcode (EAN-13 or EAN-8 digits, normalised, see Barcodes); at most one per food; **unique among foods that are not archived** |
+| `Source` | `Manual`, `Label`, `Estimate`, `OpenFoodFacts` |
 | `UseCount`, `LastUsedAt` | updated on each logged entry; used for ranking |
 | `IsArchived` | "delete" hides the food from search but keeps it for entry references |
 | `CreatedAt`, `UpdatedAt` | timestamps |
@@ -269,7 +288,8 @@ entry. Limits: kcal above 0 and at most 10000; protein, fat and carbs from 0 to
 1.  Filter: not archived and the normalised query is contained in the food's
     `SearchName` **or** its manufacturer's `SearchName` (empty query → no
     filter).
-2.  Order: favourites first; then names that **start with** the query; then
+2.  Order: favourites first (after an exact barcode match, see Barcodes);
+    then names that **start with** the query; then
     `UseCount` descending; then `LastUsedAt` descending; then name.
 3.  Return at most `limit` results. Each result includes the manufacturer
     name, shown next to the food name ("Greek yogurt · Danone") so
@@ -307,6 +327,7 @@ PWA reloads instead of writing data in an old shape.
 | `GET /api/sync/pull?since=&entriesFrom=&limit=` | changes after a cursor (see Offline sync) |
 | `POST /api/sync/push` | a batch of device operations (see Offline sync) |
 | `POST /api/recognitions` | stage 2: multipart image → proposal + candidate matches |
+| `GET /api/barcodes/{barcode}/openfoodfacts` | barcodes: look up one product in Open Food Facts → proposal; nothing written |
 | `GET /api/health` | app and database status |
 | `GET /api/health/hermes` | Hermes reachability (stage 2) |
 
@@ -349,7 +370,7 @@ The server side:
     foods[], entries[], deletedEntries[], entriesOutsideWindow[] }`.
     *   `manufacturers[]`: `uid, name, isArchived, editedAt`.
     *   `foods[]`: `uid, name, manufacturerUid, isFavorite, basis, kcal,
-        protein, fat, carbs, standardPortionGrams, source, useCount,
+        protein, fat, carbs, standardPortionGrams, barcode, source, useCount,
         lastUsedAt, isArchived, editedAt, portions[]` (`uid, name, grams`).
     *   `entries[]`: the `EntryView` values with `foodUid` instead of
         `foodId` and without `manufacturerName` (the device takes it from
@@ -375,8 +396,8 @@ The server side:
     matches `type` is set (the others are null):
     *   `UpsertManufacturer`: `manufacturer = { uid, name, isArchived }`.
     *   `UpsertFood`: `food = { uid, name, manufacturerUid, basis, kcal,
-        protein, fat, carbs, standardPortionGrams, isFavorite, isArchived,
-        source, portions[] (uid, name, grams) }` — the whole food after the
+        protein, fat, carbs, standardPortionGrams, barcode, isFavorite,
+        isArchived, source, portions[] (uid, name, grams) }` — the whole food after the
         change, so creating, editing, favourites and archiving are all this
         one operation. Portions are matched by `uid`; missing ones are
         removed.
@@ -437,6 +458,9 @@ The server side:
     error on that field, and so is an archived food or manufacturer used by a
     new entry or newly chosen for a food. An entry's kind can't change. A
     portion `uid` must be unique and must not belong to another food.
+    A food's barcode follows the Barcodes rules: a food that is not
+    archived after the change may not carry a barcode another food that is
+    not archived already has (error on `food.barcode`).
 *   **Manufacturer names stay unique.** A *new* manufacturer whose normalised
     name already exists is not created: the result is `Merged` with
     `mergedInto` = the existing `uid` (unarchived if it was archived, with an
@@ -620,6 +644,331 @@ The device side:
     `Hermes:Model`, `Hermes:TimeoutSeconds` in `appsettings.json` / user
     secrets. Missing configuration hides the camera icon.
 
+### Barcodes
+
+A food can carry the barcode printed on its package. The add screen gets a
+barcode icon next to the search field: the camera reads the barcode, the app
+looks for it among the user's own foods on the device and, when it is not
+there, asks Open Food Facts (OFF) through the CalCalc server. A product found
+in OFF only fills the create form; the user checks it and saves, as with a
+label photo. Typing the digits into the search field finds the same food.
+
+```text
+ barcode icon ─► camera + zxing-wasm (on the device) ─► normalised code
+                    │
+                    ├─► own foods in the device store (works offline)
+                    │      found ─► picked as if tapped in the results
+                    │
+                    └─► not found, online:
+                        GET /api/barcodes/{code}/openfoodfacts
+                           └─► OpenFoodFactsClient: GET {BaseUrl}/api/v2/product/{code}
+                               User-Agent: CalCalc/<version> (<contact>), timeout 8 s
+                        found ─► create form prefilled (source OpenFoodFacts)  — nothing written
+```
+
+*   **Barcode value.** `Food.Barcode` is nullable text, at most one per food.
+    The server and the device normalise the same way (item 64): remove
+    spaces and hyphens; what remains must be digits only, 8, 12 or 13 of
+    them; a 12-digit UPC-A code gets a leading `0` and is stored as its
+    EAN-13 form (OFF keys UPC-A products the same way); the GS1 check digit
+    (last digit) must be right. So a stored barcode is 8 digits (EAN-8) or 13
+    digits (EAN-13, which includes UPC-A). A UPC-E code read by the scanner
+    is expanded to UPC-A on the device before normalising (the scanner
+    reports the format; the reader may already give a UPC-E read as its
+    12- or 13-digit expansion, so only an 8-digit UPC-E text is expanded and
+    a longer one is normalised as it is). UPC-E and EAN-8 can't be told apart by digits
+    alone, so 8 typed digits are read as EAN-8 when its check digit is
+    right, and otherwise as UPC-E (expanded, then checked); the search with
+    8 typed digits matches both readings (below). An empty field is
+    stored as null. Errors (key `barcode`, or `food.barcode` /
+    `newFood.barcode`): "Barcode must be 8, 12 or 13 digits", "Barcode
+    check digit doesn't match: check the digits".
+*   **Unique among foods that are not archived.** Two foods that are not
+    archived can't have the same barcode, so a scan finds at most one food.
+    An archived food keeps its barcode but doesn't count: the user can
+    archive an old food and make a new one for the same product, and
+    unarchiving a food whose barcode another food has taken since is an
+    error on `food.barcode` (only sync can unarchive: the older endpoints
+    and the editor only archive). The database has a partial unique index (`Barcode`
+    where it is not null and the food is not archived) as a safety net; the
+    writes check the rule first so that they answer with a field error, not a
+    database error: "<Food · Manufacturer> already has this barcode". Should
+    the index still fire (a race the check missed), the write catches the
+    unique violation and answers the same field error; in a push it rejects
+    only that operation, as the manufacturer create already does for its
+    name race.
+    *Recommendation and the rejected options*: unique over all foods,
+    archived ones included, would block a new food for a product whose old
+    food was archived; no rule at all would make a scan ambiguous. Moving a
+    barcode from one food to another means clearing it on the first food and
+    then setting it on the second.
+*   **Sync.** The barcode is a field of the food and travels in every
+    `UpsertFood` and in the pulled `foods[]` (Offline sync). Last change wins
+    per food as before, so two devices that edit the same food's barcode
+    end with the later change. Two devices that give the same barcode to two
+    *different* foods while offline: the push that comes second is
+    `Rejected` on `food.barcode`, and the user fixes it through the
+    rejected-change flow (Fix opens the food editor with the error under the
+    barcode field; clearing the barcode or archiving the other food and
+    saving queues a new change). Within one push batch, the check sees the
+    earlier operations of the batch, so "clear on A, then set on B" made in
+    that order applies; the device's own check (below) makes the user do it
+    in that order. The push checks the rule before writing, so a conflict
+    rejects only its own operation and the rest of the batch applies. The
+    device store keeps a non-unique `barcode` index on `foods`, because a
+    pull can bring another food with the same code while the device's own
+    change of a food with that code still waits (it is rejected later); a
+    lookup that finds more than one takes the first in the item 17 search
+    order.
+*   **API version 5.** The pull and push food shape gains `barcode` and
+    `source` gains `OpenFoodFacts`. An older PWA would push foods without the
+    field (read as null, clearing the barcode) and would not know the new
+    source, so `ApiVersion.Current` and `__API_VERSION__` become 5 and such a
+    PWA reloads first.
+*   **Older endpoints.** `FoodInput` (and so `POST /api/entries` with
+    `newFood`) gains `barcode`; `FoodView` and `FoodSearchItem` gain
+    `barcode`. As everywhere, a field sent as null is null, so `PUT
+    /api/foods/{id}` without a barcode clears it. `GET /api/foods?q=` with a
+    barcode query (below) lists the exact barcode match first.
+*   **Typing a barcode.** When the search text, without spaces and hyphens,
+    is 8, 12 or 13 digits that normalise to a barcode (8 digits: as EAN-8
+    and as expanded UPC-E, whichever is valid), the search also matches the
+    food with that barcode and lists it first, before favourites (this
+    amends the Search order above); the usual name matches follow. When no
+    own food has it, the results end with
+    "Look up <code> in Open Food Facts" (online; offline the row is greyed
+    with "needs a connection") and "Create food with barcode <code>". Typing
+    never calls OFF by itself: OFF asks not to use its API for
+    search-as-you-type, and the lookup is counted against its rate limit.
+
+**Open Food Facts lookup** — `GET /api/barcodes/{barcode}/openfoodfacts`.
+
+Facts checked on 2026-11-03 against the official API documentation,
+<https://openfoodfacts.github.io/openfoodfacts-server/api/> and
+<https://openfoodfacts.github.io/openfoodfacts-server/api/tutorial-off-api/>,
+and one manual call each for a known and an unknown code:
+
+*   Product by barcode: `GET https://world.openfoodfacts.org/api/v2/product/{barcode}`
+    (production; `world.openfoodfacts.net` is staging, behind basic auth
+    `off`/`off`, for testing writes). `?fields=` limits the answer to the
+    listed fields. No key is needed for reading. The docs mark v2 as
+    deprecated but supported and point new integrations to v3; CalCalc stays
+    on v2, the version of the product-by-barcode tutorial, whose `status`
+    (`1` / `0`) the status map below relies on (v3 answers
+    `status: "success"` instead). Moving to v3 is a change of the client and
+    its tests only.
+*   OFF asks every app to send a custom `User-Agent` of the form
+    `AppName/Version (ContactEmail)`, so it isn't taken for a bot.
+*   Rate limit: 15 requests per minute per IP address for product reads
+    (10 per minute for searches, which CalCalc doesn't use); going over can
+    get the IP banned.
+*   Found: HTTP 200, `{ code, status: 1, status_verbose: "product found",
+    product: {...} }`. Unknown code: HTTP 404, `{ code, status: 0,
+    status_verbose: "product not found" }`.
+*   Fields used: `product_name` (and the language variants
+    `product_name_ru`, `product_name_en`), `generic_name`, `brands`
+    (comma-separated), and in `nutriments`: `energy-kcal_100g`,
+    `energy-kj_100g`, `energy_100g` (in kJ), `proteins_100g`, `fat_100g`,
+    `carbohydrates_100g`. OFF works out the `_100g` values also for products
+    entered per serving, so CalCalc uses only those. For liquids the `_100g`
+    values are per 100 ml (product nutrition schema,
+    <https://raw.githubusercontent.com/openfoodfacts/openfoodfacts-server/main/docs/api/ref/schemas/product_nutrition.yaml>);
+    `product_quantity_unit` (`g` or `ml`, worked out from the package
+    quantity, and missing when OFF couldn't read one) tells them apart. A
+    manual call showed that v2 leaves `product_quantity_unit` out when
+    `nutriments` is asked for without `quantity` (Coca-Cola
+    `5449000000996`: no unit; with `quantity` in `fields`: `ml`), so CalCalc
+    always asks for `quantity` too.
+
+The endpoint:
+
+*   **Request to OFF.** The server validates and normalises `{barcode}`
+    first (`400` with an error on `barcode` otherwise; the raw text never
+    reaches the OFF URL), then calls
+    `{BaseUrl}/api/v2/product/{code}?fields=code,product_name,product_name_ru,product_name_en,generic_name,brands,nutriments,quantity,product_quantity_unit`
+    with `User-Agent: CalCalc/<version> (<OpenFoodFacts:ContactEmail>)`
+    (without a contact set: `CalCalc/<version> (personal food log)`, and a
+    startup warning says to set it, since OFF asks for a contact and may
+    block requests without one), `Accept: application/json`, and a
+    timeout of `TimeoutSeconds` (8 s). No retry.
+*   **Own rate limit.** At most 10 calls to OFF in any 60 seconds, below
+    OFF's 15 per minute. The server keeps the times of its last calls (a
+    rolling log, not a fixed window, so no burst of 20 can pass at a window
+    edge) and, when 10 fall within the last 60 s, answers `429
+    rate_limited` without calling OFF. A `429` from OFF is passed on the
+    same way.
+*   **Answer** `200`: `{ barcode, proposal: { name, manufacturer, basis,
+    kcal, protein, fat, carbs }, missing: [...], kcalFromKj, unit }`
+    (`barcode` is the normalised requested code, next to the proposal, not
+    OFF's `code`). `basis` is
+    always `Per100g`; any of the other proposal fields may be null, and
+    `missing` lists the ones that are (`name`, `manufacturer`, `kcal`,
+    `protein`, `fat`, `carbs`). A product that OFF has but with no usable
+    values is still `200`: the form gets the name and barcode and the user
+    types the numbers.
+*   **Mapping** (item 67):
+
+    | Proposal field | From OFF | Rule |
+    |---|---|---|
+    | `name` | `product_name`, else `product_name_ru`, else `product_name_en`, else `generic_name` | first non-empty after trimming and collapsing spaces; cut to 200 characters |
+    | `manufacturer` | `brands` | first comma-separated item, trimmed; cut to 200 characters; null when empty |
+    | `kcal` | `energy-kcal_100g` | when missing: `energy-kj_100g`, else `energy_100g` (kJ), divided by 4.184, and `kcalFromKj = true` |
+    | `protein`, `fat`, `carbs` | `proteins_100g`, `fat_100g`, `carbohydrates_100g` | as given |
+    | `basis` | — | `Per100g` |
+    | `unit` | `product_quantity_unit` | `grams` when it is `g` or `kg`; `volume` when it is `ml`, `cl` or `l`; `unknown` when it is missing or anything else |
+
+    Only `unit = grams` keeps the values. With `volume` the values are per
+    100 ml, and with `unknown` it can't be told whether they are per 100 g
+    or per 100 ml; CalCalc stores per 100 g only and can't convert without
+    the density, so in both cases `kcal`, `protein`, `fat` and `carbs` are
+    null and in `missing`, and the form asks for the values per 100 g from
+    the package (name, manufacturer and barcode are still filled in). The
+    price is that a product whose package quantity OFF couldn't read gets
+    no values; a wrong number saved as per 100 g would be worse.
+
+    A value may come as a JSON number or a numeric string. Each value is
+    rounded to 1 decimal (away from zero, as item 14). A value that is
+    negative, not a number, or above the `FoodInput` limits (kcal above 950
+    per 100 g, a macro above 100 g per 100 g) becomes null and is listed in
+    `missing`, so the form shows the field empty rather than a wrong number.
+    A protein + fat + carbs sum above 100 is passed on as it is; the form's
+    own validation shows it when the user saves.
+*   **Status map and failure categories** (problem details with `category`,
+    as recognition):
+
+    | Status | `category` | When |
+    |---|---|---|
+    | `200` | — | product found (values may be partly missing) |
+    | `400` | — (validation problem on `barcode`) | the code isn't a valid barcode |
+    | `404` | `not_found` | OFF answered 404, or 200 with `status: 0`, or no `product` object |
+    | `404` | `disabled` | `OpenFoodFacts:Enabled` is false |
+    | `429` | `rate_limited` | over CalCalc's own limit, or OFF answered 429 |
+    | `502` | `unreachable` | connection or DNS failure |
+    | `502` | `upstream_error` | any other non-2xx from OFF |
+    | `502` | `invalid_response` | 200 that isn't JSON or isn't an object |
+    | `504` | `timeout` | no answer within `TimeoutSeconds` |
+
+*   **Nothing written, nothing personal logged.** The lookup writes nothing
+    to the database. Logs record a correlation id, the duration and the
+    category, not the barcode or the product name (the same rule as food
+    names in Operations). The barcode itself is the only thing sent to OFF.
+*   **Configuration:** `OpenFoodFacts:Enabled` (default true),
+    `OpenFoodFacts:BaseUrl` (default `https://world.openfoodfacts.org`),
+    `OpenFoodFacts:ContactEmail` (empty in the repository; set in user
+    secrets or the environment), `OpenFoodFacts:TimeoutSeconds` (8).
+    `GET /api/health` gains `openFoodFactsEnabled`.
+
+**Client:**
+
+*   **Scan action.** `BarcodeButton` sits in the search field's slot next to
+    the camera icon. It is always shown, since the own-food lookup doesn't
+    need the server. The tap handler calls `getUserMedia` first, before any
+    `await` (so the camera request stays part of the user's tap, which
+    iPhone Safari is strict about), starts loading the reader at the same
+    time, and opens `BarcodeScanner` with the stream: a full-screen view with
+    the live camera (`getUserMedia` with `facingMode: environment`, no
+    audio; `<video playsinline muted autoplay>`, which iPhone Safari needs to
+    play inline), a frame to aim with, and Cancel, "Use a photo" and "Type
+    it instead". About every 200 ms the middle of the frame is drawn to a
+    canvas and passed to the reader (formats EAN-13, EAN-8, UPC-A, UPC-E,
+    `tryHarder`, one symbol). The first read whose check digit is right ends
+    the scan (with a short vibration where the browser has it). The camera
+    stops when the scan ends, on Cancel, when the page is hidden, and when the
+    view is left. After 20 s without a read a hint shows: "Hold the barcode
+    flat, in good light, 10–20 cm away"; scanning goes on.
+*   **Camera permission and errors.** The browser asks for the camera the
+    first time. Errors, each with "Use a photo" and "Type it instead":
+
+    | Case | Message |
+    |---|---|
+    | `NotAllowedError` / `SecurityError` | "Camera access is off. Allow it for this site in the browser settings (on iPhone: Settings → Apps → Safari → Camera), or use a photo." |
+    | `NotFoundError` / `OverconstrainedError` | "No camera found." |
+    | `NotReadableError` | "The camera is in use by another app." |
+    | no `navigator.mediaDevices` (plain HTTP on the LAN) | "The live camera needs the HTTPS address. Use a photo instead." |
+    | the reader fails to load | "The scanner could not load. Type the barcode instead." |
+    | "Use a photo" finds no barcode | "No barcode found in the photo. Try again closer, or type it." |
+
+    "Use a photo" is an `<input type="file" accept="image/*"
+    capture="environment">` whose image goes to the same reader; it works
+    where the live camera doesn't. The camera errors also offer "Try
+    again", whose own tap calls `getUserMedia` again in the same way.
+*   **Lookup flow** in the add view, states `idle → scanning → looking up
+    (spinner, Cancel) → result | error`, with the recognition rules: Cancel,
+    "Type it instead" or typing in the search box aborts the request, and a
+    late answer is discarded.
+    1.  The code is looked up in the device store (`findFoodByBarcode`, not
+        archived). Found: it is picked as if tapped in the results (amount
+        panel). This needs no connection.
+    2.  Not found and offline: "Not in your foods. Looking it up in Open
+        Food Facts needs a connection." with "Create food with this barcode"
+        and "Scan again".
+    3.  Not found and online: the server lookup. Found: the create form
+        opens in log mode, prefilled (below). `not_found`: "Not found in
+        Open Food Facts" with "Create food with this barcode" and "Scan
+        again". `disabled`: "Open Food Facts lookup is off" with the same
+        actions. `rate_limited`: "Too many lookups; try again in a minute"
+        with Retry, "Create food with this barcode" and "Scan again".
+        `timeout`, `unreachable`, `upstream_error`, `invalid_response`:
+        "Open Food Facts didn't answer" with Retry and "Create food with this
+        barcode". No answer from the CalCalc server itself (it is down or
+        the network drops): "The server can't be reached" with the same
+        actions. In every case nothing is saved.
+*   **Prefilled form.** The same path as "Create new from label" (item 53):
+    `FoodForm` in log mode with a draft from the proposal (name, basis
+    per 100 g, values, barcode, `source = OpenFoodFacts`). The manufacturer is
+    matched on the device by normalised name against manufacturers that are
+    not archived, as recognition does; without a match the picker proposes
+    "Create '<brand>'", created only if the user taps it. A note above the
+    form says "From Open Food Facts: check the values against the package";
+    each field in `missing` is empty and marked "not in Open Food Facts";
+    with `kcalFromKj` the kcal field says "worked out from kJ"; with
+    `unit = volume` the note says "Open Food Facts gives this product's
+    values per 100 ml; enter them per 100 g from the package", and with
+    `unit = unknown` "Open Food Facts doesn't say whether the values are per
+    100 g or per 100 ml; enter them per 100 g from the package". Saving is
+    the normal create of food and entry (CUJ 3); cancelling saves nothing.
+    "Create food with this barcode" opens the same form with only the barcode
+    (and source `Manual`).
+*   **Barcode field on the food form.** Optional field "Barcode" after the
+    manufacturer, `inputmode="numeric"`, with a small scan icon that fills it
+    from the scanner (its tap starts the camera the same way as
+    `BarcodeButton`). On save the device normalises it and checks the rules
+    above against its store (including uniqueness, naming the other food), as
+    it checks the other item 16a rules; server errors on `food.barcode` or
+    `newFood.barcode` show under it, also through Fix of a rejected change.
+    The field is on the create form, the inline create in the add view and
+    the food editor.
+
+**Scanning library: `zxing-wasm`** (npm, MIT, 3.1.6 when checked), the
+`zxing-wasm/reader` entry only.
+
+*   **Why.** iPhone Safari has no `BarcodeDetector`, so a library must
+    decode. `zxing-wasm` is the C++ ZXing-cpp reader compiled to
+    WebAssembly: it reads EAN-13, EAN-8, UPC-A and UPC-E (and more) from
+    `ImageData` or an image `Blob`, so the live camera and "Use a photo" use
+    one call; it has no UI and no camera code of its own, so the camera and
+    the screen stay CalCalc's own; and it is small enough to load on first
+    use. One code path on every browser is easier to test than the native
+    API on some and a fallback on others.
+*   **Options not chosen.** The native `BarcodeDetector`: not in Safari.
+    The `barcode-detector` package: a `BarcodeDetector` polyfill that itself
+    depends on `zxing-wasm`, adding a layer CalCalc doesn't need.
+    `@zxing/library` / `@zxing/browser`: the older pure-JavaScript port,
+    slower on 1D codes in camera frames. `html5-qrcode` and `quagga2`: bring
+    their own camera handling (and UI), which would take the camera and error
+    handling out of CalCalc's hands.
+*   **Size and loading.** The reader's `.wasm` file is 946,860 bytes
+    (about 410 KB gzipped); its JavaScript is a small separate chunk.
+    `scanner.ts` loads both with a dynamic `import()` on the first tap, so the
+    main bundle grows only by the button and the lookup code (B3 reports the
+    built sizes). By default the package fetches the `.wasm` from the
+    jsDelivr CDN; CalCalc serves it from its own origin instead (Vite `?url`
+    import passed to `prepareZXingModule` through `locateFile`), so no third
+    party sees the app and scanning works offline. The service worker
+    precaches the `.wasm` with the app shell (it is code, not data), which adds
+    about 0.95 MB to the first install; without it, the offline own-food
+    scan would fail on a device that hadn't scanned online yet.
+
 ### Operations
 
 *   **Startup:** the server runs as a Windows service (`UseWindowsService`) or
@@ -680,8 +1029,28 @@ The device side:
 *   **Pros**: Large ready-made catalogue.
 *   **Cons**: Integration, data cleaning and duplicates for a list that, for one
     user, is mostly the same few dozen foods.
-*   **Reason for Rejection**: Deferred; reconsider if creating foods becomes
-    the bottleneck.
+*   **Reason for Rejection**: Deferred at first; reconsidered on 2026-11-03.
+    Barcode scanning with a one-product Open Food Facts lookup is now in
+    scope (see Barcodes), because it removes typing for packaged foods
+    without importing anything: a found product only prefills the create
+    form. Browsing or importing a catalogue (OFF or USDA) stays out.
+
+#### Calling Open Food Facts from the phone directly
+
+*   **Pros**: No server endpoint.
+*   **Cons**: The phone's requests carry its IP and app details to a third
+    party; no place for one `User-Agent`, rate limit and timeout policy;
+    field mapping would live in the client.
+*   **Reason for Rejection**: User decision: OFF is called through the
+    CalCalc server.
+
+#### Saving a product found in Open Food Facts at once
+
+*   **Pros**: One tap fewer.
+*   **Cons**: OFF data is entered by volunteers and can be wrong or partly
+    missing; a wrong food would then be logged without a check.
+*   **Reason for Rejection**: User decision: the found product opens the
+    prefilled create form and the user confirms, as with a label photo.
 
 #### Search engine or vector database
 
@@ -817,6 +1186,8 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 | **O3 Sync UI** (before the M5 check) | 62–63 | Header status, markers and fix-or-discard work in the browser at desktop and phone widths |
 | **M6 Recognition server** | 46–52 | Recognition tests pass with the fake Hermes handler |
 | **M7 Recognition UI** | 53–55 | CUJ 6 works against the real Hermes |
+| **B2 Barcodes server** | 64–69 | Barcode and Open Food Facts tests pass with the fake OFF handler; the older endpoints and sync carry the barcode |
+| **B3 Barcodes client** | 70–73 | CUJ 7 works against the real OFF in iPhone Safari, in the installed PWA and on desktop; the own-food scan works offline |
 
 ### Target Files to Create/Modify — Stage 1
 
@@ -1025,6 +1396,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     | `EntryCreate` | exactly one of `FoodId` / `NewFood` and exactly one of `Grams` / `PortionFraction` (a portion-only food takes only a fraction) |
     | `EntryUpdate` | at most one of `Grams` / `PortionFraction` |
     | Unknown id in the URL path | `404` |
+    | Barcode (barcodes addition) | optional; digits after removing spaces and hyphens, 8, 12 or 13 of them, right GS1 check digit; 12 digits stored as 13 with a leading `0`; not used by another food that is not archived (checked when the food is not archived after the write). See Barcodes |
     | Error keys | camelCase JSON path, e.g. `newFood.portions[1].grams` |
 
 ##### 17. `Features/Foods/FoodSearch.cs` (Create)
@@ -1641,6 +2013,216 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     write; a new change replaces a rejected one and is sent; a discarded
     rejected new entry leaves the day.
 
+### Target Files to Create/Modify — Barcodes, server (B2)
+
+##### 64. `src/CalCalc.Server/Domain/Barcode.cs` (Create)
+
+*   **Type / Scope**: Pure static helper.
+*   **Proposed Changes**: `Normalize(string? text) → BarcodeResult`: null or
+    blank → none; otherwise remove spaces and hyphens and apply the Barcodes
+    rules (digits only, 8/12/13, 12 → leading `0`, GS1 check digit), giving
+    the normalised code or an error (`length` or `check_digit`, with the two
+    messages of Barcodes); 8 digits are EAN-8 when that check digit is
+    right, otherwise the UPC-E expansion when its check digit is right.
+    `QueryCodes(string q)` for search: the codes the text can mean (for 8
+    digits both readings that are valid), empty when it isn't a barcode.
+*   **Tests** (item 68): `4600605012345` kept; `4600 6050 12345` and
+    `4600-605-012345` normalised to it; UPC-A `036000291452` →
+    `0036000291452`; EAN-8 `96385074` kept; `4600605012346` (wrong check
+    digit) → `check_digit`; `46006050123` (11 digits) and `46006a5012345` →
+    `length`; UPC-E typed `04252614` → `0042100005264`; blank → none.
+
+##### 65. `Data/Entities/Food.cs`, `FoodSource.cs`, `Data/CalCalcDbContext.cs` (Modify); `Data/Migrations/*_Barcodes.cs` (Create, generated)
+
+*   **Type / Scope**: Data model and migration.
+*   **Proposed Changes**: `Food.Barcode` (`string?`, max length 13);
+    `FoodSource.OpenFoodFacts` (stored as a string, so no data change). The
+    context adds the partial unique index `IX_Foods_Barcode` on `Barcode`
+    with the filter `"Barcode" IS NOT NULL AND "IsArchived" = 0`. Migration
+    `Barcodes` generated with `dotnet ef migrations add Barcodes`: adds the
+    nullable column and the index; existing foods get null. The sync
+    triggers are `AFTER UPDATE` on the whole row, so they cover the new column
+    without change. The startup backup runs before it as for every
+    migration.
+
+##### 66. `Features/Foods/FoodDtos.cs`, `FoodEndpoints.cs`, `FoodSearch.cs`, `Features/Entries/EntryEndpoints.cs`, `Features/Sync/SyncDtos.cs`, `SyncPull.cs`, `SyncPush.cs`, `Infrastructure/ApiVersion.cs`, `web/vite.config.ts` (Modify)
+
+*   **Type / Scope**: API contracts, validation and sync.
+*   **Proposed Changes**: `FoodInput.Barcode` (nullable), `FoodView` and
+    `FoodSearchItem` gain `Barcode`; validation of item 16a's barcode row in
+    the shared food validation, so create, update, `newFood` and push all
+    use it (keys `barcode`, `newFood.barcode`, `food.barcode`). The
+    uniqueness check runs against the database state inside the write's
+    transaction (for a push, after the batch's earlier operations), before
+    saving; the message names the other food (`<name · manufacturer>
+    already has this barcode`). A unique-index violation that still occurs
+    is caught and turned into the same error (a push rejects only that
+    operation). `FoodSearch`: when `QueryCodes(q)` is not empty, the
+    food that is not archived with one of those barcodes comes first, then the normal
+    filter and order (the barcode match is not repeated). Pull `foods[]` and
+    push `UpsertFood` gain `barcode`. `ApiVersion.Current` and
+    `__API_VERSION__` become 5.
+
+##### 67. `Features/OpenFoodFacts/OpenFoodFactsOptions.cs`, `OpenFoodFactsClient.cs`, `OpenFoodFactsMapper.cs`, `OpenFoodFactsEndpoints.cs` (Create); `Program.cs`, `Features/Health/HealthEndpoints.cs`, `appsettings.json` (Modify)
+
+*   **Type / Scope**: Typed `HttpClient`, mapping and minimal API.
+*   **Proposed Changes**: Options `Enabled = true`, `BaseUrl =
+    https://world.openfoodfacts.org`, `ContactEmail = ""`, `TimeoutSeconds =
+    8`; at startup a `BaseUrl` that isn't an absolute http(s) URL logs a
+    warning and turns the feature off, and an empty `ContactEmail` logs a
+    warning. `OpenFoodFactsClient.GetProductAsync(code, CancellationToken)`
+    sends the request of Barcodes (`fields` including `product_quantity_unit`, `User-Agent` built from the
+    assembly's informational version and the contact, `Accept`) through
+    `System.Net.Http.Json`, no SDK; it returns the parsed `product` object
+    or a typed failure (`not_found`, `rate_limited`, `unreachable`,
+    `upstream_error`, `invalid_response`, `timeout`). `OpenFoodFactsMapper`
+    turns the product into the proposal with the mapping table, rounding
+    and range rules (`missing`, `kcalFromKj`, `unit`). `OpenFoodFactsRateLimit`
+    (singleton, uses `TimeProvider` so tests can move the clock) keeps the
+    times of the calls made in the last 60 s and allows a call only when
+    fewer than 10 are there. The endpoint `GET
+    /api/barcodes/{barcode}/openfoodfacts` validates the code, asks the
+    limiter, calls the client and answers with the status map; it logs
+    correlation id, duration and category only. `GET /api/health` gains
+    `openFoodFactsEnabled`. `appsettings.json` gains the `OpenFoodFacts`
+    section with an empty `ContactEmail`.
+
+##### 68. `tests/CalCalc.Server.Tests/BarcodeTests.cs`, `BarcodeFoodTests.cs`, `OpenFoodFactsMapperTests.cs`, `OpenFoodFactsEndpointTests.cs` (Create); `SyncTests.cs`, `MigrationTests.cs`, `ApiVersionTests.cs` (Modify)
+
+*   **Type / Scope**: Unit and integration tests. No test calls OFF; the
+    client gets a fake `HttpMessageHandler` as in the recognition tests.
+*   **Proposed Changes**: `BarcodeTests`: the item 64 cases.
+    `BarcodeFoodTests`: create with `4600605012345` stores it; UPC-A stored
+    as 13 digits; wrong check digit → `400` on `barcode`; `newFood.barcode`
+    error key; a second food with the same code → `400` naming the first;
+    allowed after the first is archived; clearing on update with null;
+    search by `4600605012345` lists that food
+    first, before a favourite; search by a code no food has returns the name
+    matches only. Mapper: full product (Nutella `3017624010701`, 539 kcal,
+    6.3 / 30.9 / 57.5); kJ only (`energy-kj_100g` 2228 → 532.5 kcal,
+    `kcalFromKj`); `energy_100g` only; values as strings; a missing fat →
+    null and in `missing`; kcal 2000 → null; no `product_name` but
+    `product_name_ru` → that name; `brands` "Danone, Простоквашино" →
+    "Danone"; no name and no values → all in `missing`; a milk with
+    `product_quantity_unit` `ml` → `unit = volume`, the four values null and
+    in `missing`, name and manufacturer kept; no `product_quantity_unit` →
+    `unit = unknown`, values null in the same way; `kg` → `grams`, values
+    kept. Endpoint: found →
+    `200` with the proposal and the requested code; the request has the
+    `User-Agent` `CalCalc/<version> (…)`, the `fields` list (with
+    `quantity` and `product_quantity_unit`) and goes to
+    `/api/v2/product/4600605012345`; invalid code → `400` and no call;
+    OFF 404 → `404 not_found`; 200 with `status: 0` → `not_found`; OFF 429
+    → `429`; 10 lookups at one moment, then an 11th 59 s later → `429` without
+    a call, and one 61 s later → sent; 10 lookups at 0:55 and an 11th at
+    1:05 → `429` (a fixed window starting each minute would let it
+    through); an invalid code doesn't count against the limit; 500 →
+    `upstream_error`; not JSON → `invalid_response`; slow handler →
+    `504 timeout`; handler throws `HttpRequestException` → `unreachable`;
+    disabled → `404 disabled`; nothing written to the database in any case.
+    Sync: a pushed food with a barcode reaches the pull; two foods with the
+    same code in one batch → the second rejected on `food.barcode`, the rest
+    applies; "clear on A then set on B" in one batch applies; unarchiving
+    a food (`isArchived: false`) whose barcode another food that is not
+    archived now has → `Rejected` on `food.barcode` while the rest of the
+    batch applies; an older
+    change of the barcode is superseded as any food change. Migration: a
+    database at `OfflineSync` with foods migrates to `Barcodes` with null
+    barcodes and keeps its values and change numbers. `ApiVersionTests`
+    expects 5.
+
+##### 69. `docs/operations.md` (Modify)
+
+*   **Type / Scope**: Documentation.
+*   **Proposed Changes**: The `OpenFoodFacts` settings, setting
+    `ContactEmail` through user secrets or the environment (OFF asks for a
+    contact in the `User-Agent`), the rate limits (OFF's 15 per minute per
+    IP, CalCalc's 10), what each category means, and turning the lookup off.
+
+### Target Files to Create/Modify — Barcodes, client (B3)
+
+##### 70. `web/src/lib/barcode.ts`, `web/src/lib/scanner.ts`, `web/src/components/BarcodeButton.vue`, `BarcodeScanner.vue` (Create); `web/package.json`, `web/package-lock.json`, `web/vite.config.ts` (Modify)
+
+*   **Type / Scope**: Scanning.
+*   **Proposed Changes**: `barcode.ts`: `normalizeBarcode` and
+    `queryCodes` with the item 64 rules, and `upcEToUpcA` (standard UPC-E
+    expansion by the last digit before the check digit, number system 0 or
+    1). `scanner.ts`: loads `zxing-wasm/reader` with a dynamic `import()`,
+    calls `prepareZXingModule` once with `locateFile` returning the
+    `?url`-imported `zxing_reader.wasm`, and offers `readFrame(ImageData)` and
+    `readImage(Blob)` returning a normalised code (an 8-digit UPC-E text
+    expanded, a longer one normalised as it is) or null.
+    `BarcodeScanner`: the full-screen view, camera stop, frame loop, hint,
+    error table with "Try again", and "Use a photo" of Barcodes; it gets the
+    camera stream (or its error) from the tap; emits `code` or `cancel` /
+    `type`. `BarcodeButton`: the icon; its tap handler calls `getUserMedia`
+    before any `await` and starts the reader's load in parallel. Dependency
+    `zxing-wasm` (runtime, exact version pinned in the lock file). The PWA
+    precache patterns gain `wasm` (the per-file limit of 2 MiB is enough).
+
+##### 71. `web/src/data/db.ts`, `repo.ts`, `validation.ts`, `sync.ts`, `web/src/api/types.ts`, `web/src/api/client.ts`, `web/src/lib/foodDraft.ts` (Modify)
+
+*   **Type / Scope**: Data layer and API calls.
+*   **Proposed Changes**: The IndexedDB version goes up by one; the upgrade
+    adds the non-unique `barcode` index on `foods` (rows with a null barcode
+    stay out of it; existing rows get `barcode: null` when next written and
+    are read as null before that). `repo.ts`: `findFoodByBarcode(code)` (not
+    archived, first in the item 17 order), the barcode match first in the
+    device search, and the barcode in food reads and writes; `validation.ts`:
+    the barcode rules including uniqueness against the store, with the same
+    keys and messages as the server. `sync.ts`: `barcode` in pulled foods
+    and in `UpsertFood`. `types.ts`: `barcode` on the food types, `FoodSource`
+    gains `OpenFoodFacts`, the lookup answer and `openFoodFactsEnabled`.
+    `client.ts`: `lookupOpenFoodFacts(code, signal)` mapping the status map
+    to typed results by `category`. `foodDraft.ts`: a `barcode` text field
+    and `draftFromOpenFoodFacts(answer, manufacturer)`.
+
+##### 72. `web/src/views/AddView.vue`, `FoodEditView.vue`, `web/src/components/FoodForm.vue`, `FoodResultList.vue` (Modify); `web/src/components/BarcodeResult.vue` (Create)
+
+*   **Type / Scope**: Integration.
+*   **Proposed Changes**: `AddView`: `BarcodeButton` in the search field's
+    slot next to `CameraButton`; the lookup flow and its states;
+    `BarcodeResult` in place of the results list for the offline, not
+    found, disabled, rate-limited and failed cases with their actions; the
+    prefilled form; the "Look up <code> in Open Food Facts" and "Create food
+    with barcode <code>" rows for a typed barcode (`FoodResultList`).
+    `FoodForm`: the barcode field with its scan icon, the Open Food Facts
+    note, the "not in Open Food Facts" and "worked out from kJ" marks, and
+    the `barcode` field error (also from a rejected change's server errors).
+    `FoodEditView`: the field in the editor.
+
+##### 73. `web/src/lib/barcode.spec.ts`, `web/src/lib/scanner.spec.ts`, `web/src/components/BarcodeScanner.spec.ts`, `web/src/views/AddView.barcode.spec.ts` (Create); `web/src/data/repo.spec.ts`, `sync.spec.ts`, `web/src/api/client.spec.ts`, `web/src/views/FoodEditView.spec.ts` (Modify)
+
+*   **Type / Scope**: Unit and component tests. The camera, `zxing-wasm`
+    and the server are faked; no test calls OFF.
+*   **Proposed Changes**: `barcode`: the item 64 cases, plus UPC-E
+    `04252614` → `0042100005264`. `scanner`: the `.wasm` comes from the
+    app's own URL, not a CDN; a read in UPC-E format with text `04252614`
+    and one with text `0042100005264` both give `0042100005264`; a read
+    with a wrong check digit is ignored. `BarcodeScanner`: each error of the
+    table shows its message; `getUserMedia` is called in the tap handler
+    before the reader's import resolves, and again by "Try again"; the
+    camera tracks stop on a read, on Cancel,
+    when the page is hidden and on unmount; "Use a photo" reads the file;
+    the hint after 20 s. Repo: `findFoodByBarcode` finds the food offline,
+    skips an archived one; a second food with the same code is refused with
+    the other food named; allowed after archiving; the barcode match first
+    in the device search; the store upgrade keeps existing foods. Sync: the
+    barcode is pushed and pulled; a `food.barcode` rejection shows under the
+    field through Fix. Client: each status and category maps to its result.
+    AddView: a scan of an own food opens the amount panel without calling
+    the server; not found offline shows the connection message and no call;
+    found in OFF opens the prefilled form with source `OpenFoodFacts`,
+    manufacturer matched or proposed, missing fields marked, and saving
+    creates food and entry once; `unit = volume` and `unit = unknown` show
+    their notes with empty values; cancelling saves nothing; `not_found`, `rate_limited`,
+    `timeout` and an unreachable CalCalc server show their messages; typing
+    `4600605012345` finds the food, typing `04252614` finds a food stored
+    as `0042100005264`, and for an unknown code shows the two
+    rows without calling OFF until the lookup row is tapped; typing aborts a
+    lookup and a late answer is discarded. FoodEditView: the barcode is
+    edited, cleared and validated.
+
 ### Verification Plan
 
 *   **Compilation/Build**: `dotnet build CalCalc.slnx` (warnings as errors);
@@ -1651,11 +2233,15 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 *   **Static Analysis & Linting**: .NET analyzers (latest-recommended) via
     the build; `npm run lint`.
 *   **Test Coverage Requirement**: Every case listed in items 29–32
-    (including `ValidationTests` and `StartupBackupTests`), 45, 52, 59, 61 and 63
+    (including `ValidationTests` and `StartupBackupTests`), 45, 52, 59, 61, 63,
+    68 and 73
     present and passing; no numeric coverage target.
 *   **Manual / E2E**: Run the published build locally; on the phone (via the
     user's chosen access path) and in a desktop browser walk CUJ 1–5 (stage 1)
-    and CUJ 6 (stage 2) against a fresh database; install the PWA on the
+    and CUJ 6 (stage 2) against a fresh database, and CUJ 7 (barcodes) in
+    iPhone Safari, in the installed PWA (camera permission asked, scan of an
+    own food in airplane mode, a product found in OFF, an unknown code) and
+    on desktop; install the PWA on the
     phone; verify a backend restart during a save followed by retry produces
     one entry; manually calculate the totals for 3 entries and compare them
     with the day screen.
