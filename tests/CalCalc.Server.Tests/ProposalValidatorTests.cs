@@ -44,14 +44,15 @@ public sealed class ProposalValidatorTests
     }
 
     [Fact]
-    public void PerPortionWithoutPortionGramsIsRejected()
+    public void PerPortionWithoutPortionGramsIsAccepted()
     {
         var result = ProposalValidator.Validate("""
             {"kind":"label","name":"Плов с курицей","basis":"PerPortion","kcal":520,"protein":24,"fat":18,"carbs":64}
             """);
 
-        Assert.False(result.IsValid);
-        Assert.Contains("portionGrams", result.Error, StringComparison.Ordinal);
+        Assert.True(result.IsValid);
+        Assert.Equal(NutritionBasis.PerPortion, result.Proposal!.Basis);
+        Assert.Null(result.Proposal.PortionGrams);
     }
 
     [Fact]

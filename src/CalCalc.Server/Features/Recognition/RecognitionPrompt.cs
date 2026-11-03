@@ -25,12 +25,16 @@ public static class RecognitionPrompt
           "protein": number,
           "fat": number,
           "carbs": number,
-          "portionGrams": number or null (portion weight in grams; required when basis is "PerPortion"),
+          "portionGrams": number or null (portion weight in grams when printed),
           "manufacturer": "manufacturer or brand as printed" or null,
           "composition": "ingredients as printed" or null
         }
 
         Prefer values per 100 g when the label gives them.
+        When the label does not say what the values are for (no "per 100 g" and no portion), they are
+        for the whole package as one portion: answer "basis": "PerPortion" with "portionGrams" set to the
+        printed net weight, or null when no weight is printed. This is a normal label, not unreadable.
+        Answer "unreadable" only when the nutrition values themselves cannot be read.
 
         When the nutrition values are not legible, answer:
         { "kind": "unreadable", "reason": "short reason" }

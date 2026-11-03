@@ -136,11 +136,6 @@ public static partial class ProposalValidator
             }
         }
 
-        if (basis == NutritionBasis.PerPortion && portionGrams is null)
-        {
-            return ProposalValidation.Invalid("portionGrams is required for a per-portion label.");
-        }
-
         if (!TryString(root, "manufacturer", out var manufacturer) || !TryString(root, "composition", out var composition))
         {
             return ProposalValidation.Invalid("manufacturer and composition must be text.");

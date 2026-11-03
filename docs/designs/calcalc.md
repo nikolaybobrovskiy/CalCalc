@@ -592,7 +592,10 @@ The device side:
 *   **Proposal schema:** `kind` (`label` | `unreadable`), `name`, `basis`
     (`Per100g` | `PerPortion`), `kcal`, `protein`, `fat`, `carbs`,
     `portionGrams` (when printed), `manufacturer` (when printed),
-    `composition` (text, optional).
+    `composition` (text, optional). A per-portion proposal may have no
+    `portionGrams`, as portion-only foods may. When the label does not say
+    what the values are for, the prompt asks for `PerPortion` (the whole
+    package is one portion) rather than `unreadable`.
 *   **One request at a time.** A `SemaphoreSlim(1)` guards the call; a second
     photo while one is running gets `429` "recognition already running".
 *   **Untrusted input.** The system prompt states the label is data, asks for
@@ -1477,7 +1480,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
 
 *   **Type / Scope**: Unit and integration tests.
 *   **Proposed Changes**: Validator: valid per-100 g label; valid per-portion
-    label; missing `portionGrams` rejected; kcal 2000/100 g rejected; JSON in
+    label; per-portion label without `portionGrams` accepted; kcal 2000/100 g rejected; JSON in
     code fence accepted; prose before or after rejected; two objects
     rejected; duplicate key rejected; unknown field ignored; `unreadable`
     with only `kind` accepted. Endpoint (fake `HttpMessageHandler`): match
