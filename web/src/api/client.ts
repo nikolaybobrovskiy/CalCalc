@@ -21,14 +21,17 @@ export class ApiError extends Error {
   readonly fieldErrors: Record<string, string[]>
   /** The problem's `category` extension when the server sends one (recognition errors), else null. */
   readonly category: string | null
+  /** The problem's `reason` extension (why Hermes could not read a label), else null. */
+  readonly reason: string | null
 
-  constructor(kind: ApiErrorKind, message: string, status: number | null = null, fieldErrors: Record<string, string[]> = {}, category: string | null = null) {
+  constructor(kind: ApiErrorKind, message: string, status: number | null = null, fieldErrors: Record<string, string[]> = {}, category: string | null = null, reason: string | null = null) {
     super(message)
     this.name = 'ApiError'
     this.kind = kind
     this.status = status
     this.fieldErrors = fieldErrors
     this.category = category
+    this.reason = reason
   }
 }
 
@@ -174,7 +177,10 @@ export async function request<T>(method: string, path: string, body?: unknown, s
   const category = data && typeof data === 'object' && typeof (data as { category?: unknown }).category === 'string'
     ? (data as { category: string }).category
     : null
-  throw new ApiError(kind, message, response.status, fieldErrors, category)
+  const reason = data && typeof data === 'object' && typeof (data as { reason?: unknown }).reason === 'string'
+    ? (data as { reason: string }).reason.trim() || null
+    : null
+  throw new ApiError(kind, message, response.status, fieldErrors, category, reason)
 }
 
 function isProblem(data: unknown): boolean {

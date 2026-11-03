@@ -189,6 +189,17 @@ describe('AddView label photo', () => {
     expect(wrapper.find('[data-test="food-name"]').exists()).toBe(false)
   })
 
+  it('shows the reason Hermes gives for an unreadable label', async () => {
+    await open()
+    api.recognize.mockRejectedValue(new ApiError('server', 'The nutrition values on the label could not be read.', 422, {}, 'unreadable',
+      'The label shows nutrition values, but their serving basis is not stated.'))
+
+    await takePhoto()
+    await flushPromises()
+    expect(wrapper.find('[data-test="recognition-error"]').text())
+      .toBe('The nutrition values on the label could not be read. The label shows nutrition values, but their serving basis is not stated.')
+  })
+
   it('shows a Hermes timeout with "Type it instead", which returns to search; nothing is saved', async () => {
     await open()
     api.recognize.mockRejectedValue(new ApiError('server', 'Hermes did not answer in time.', 504, {}, 'timeout'))

@@ -178,7 +178,10 @@ function recognitionMessage(e: unknown): string {
     return e.message
   }
   if (e instanceof ApiError) {
-    return e.kind === 'unreachable' ? 'Server unreachable.' : e.message
+    if (e.kind === 'unreachable') {
+      return 'Server unreachable.'
+    }
+    return e.reason ? `${e.message} ${e.reason}` : e.message
   }
   return 'The label could not be read.'
 }

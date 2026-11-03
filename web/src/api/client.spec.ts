@@ -141,4 +141,13 @@ describe('client', () => {
     expect(error.category).toBe('timeout')
     expect(error.message).toBe('Hermes did not answer in time.')
   })
+
+  it('keeps the reason of an unreadable label', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(422, { status: 422, title: 'Label not readable', detail: 'The nutrition values on the label could not be read.', category: 'unreadable', reason: 'The serving basis is not stated.' })))
+
+    const error = await recognize(new Blob(['jpeg'])).catch((e: unknown) => e) as ApiError
+
+    expect(error.category).toBe('unreadable')
+    expect(error.reason).toBe('The serving basis is not stated.')
+  })
 })
