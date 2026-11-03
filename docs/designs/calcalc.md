@@ -604,7 +604,12 @@ The device side:
 *   **Manufacturer matching.** A recognised manufacturer name is matched
     against `Manufacturer.SearchName`; if found, the prefilled form uses it,
     otherwise the form proposes creating it. Candidate food matches prefer
-    foods from that manufacturer.
+    foods from that manufacturer. The server's `manufacturerId` and
+    `candidates[]` carry server integer ids, while the device knows foods
+    and manufacturers only by `uid` (Offline sync). So the client ignores
+    them and builds the manufacturer match and candidates on the device from
+    `proposal`, with the same rules against its local store. This also
+    covers foods with pending offline changes.
 *   **Confirm to save.** The client shows the matched food (if any) and a
     prefilled create form; the user picks one, sets the amount, and saves
     through the normal `POST /api/entries`.
@@ -1449,7 +1454,9 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     matched manufacturer's foods come first (normal search order kept within
     each group) and takes the top 5. Returns `{ correlationId, proposal,
     manufacturerId?, candidates[] }` or a problem-details error with a
-    `category`. Status map: `413` too large, `415` unsupported image, `429`
+    `category`. `manufacturerId` and `candidates[]` use server integer ids;
+    the web client does not use them (it matches on the device by `uid`,
+    item 53), but they stay in the answer for diagnostics. Status map: `413` too large, `415` unsupported image, `429`
     busy, `404` feature disabled, `422` `unreadable`, `502` `unreachable` /
     `upstream_error` / `invalid_response`, `504` `timeout`. Logs correlation
     id, duration, outcome only. Health endpoint calls `GET
@@ -1492,6 +1499,11 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     result is still over 2 MB, retry at quality 0.7, then at 1200 px; if it
     is still too big or can't be decoded, show "Photo can't be used" and
     upload nothing.
+    `web/src/lib/recognition.ts` builds the matches on the device from
+    `proposal`, with the item 50 rules against the local store: the
+    manufacturer by normalised name (not archived), then the food search on
+    the proposed name with that manufacturer's foods first, top 5, all by
+    `uid`.
     `RecognitionResult`: shows "Match: <food · manufacturer>" candidates and
     a "Create new from label" option that opens `FoodForm` prefilled
     (`source = Label`, manufacturer set, or proposed as the picker's
