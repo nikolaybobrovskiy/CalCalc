@@ -141,6 +141,38 @@ export interface HealthView {
   status: string
   apiVersion: number
   database: 'ok' | 'error'
+  /** The Hermes settings are complete, so the camera button shows. */
+  recognitionEnabled: boolean
+}
+
+// ---- label recognition (design items 50, 54) ------------------------------------------------
+
+/** What Hermes read from a label. For `unreadable` the server answers 422 instead. */
+export interface RecognitionProposal {
+  kind: 'label' | 'unreadable'
+  name: string | null
+  basis: NutritionBasis | null
+  kcal: number | null
+  protein: number | null
+  fat: number | null
+  carbs: number | null
+  portionGrams: number | null
+  manufacturer: string | null
+  composition: string | null
+  reason: string | null
+}
+
+/**
+ * `POST /api/recognitions`. The server's `manufacturerId` and `candidates` use its integer keys,
+ * which the device does not know (foods are known here by uid), so the app uses only `proposal`
+ * and finds the matches on the device with the same rules (src/lib/recognition.ts). The other
+ * fields stay for curl and tests.
+ */
+export interface RecognitionView {
+  correlationId: string
+  proposal: RecognitionProposal
+  manufacturerId: number | null
+  candidates: unknown[]
 }
 
 // ---- server bodies ---------------------------------------------------------------------------

@@ -4,12 +4,14 @@ import { createManufacturer, searchManufacturers } from '@/data/repo'
 import type { ManufacturerView } from '@/api/types'
 
 const model = defineModel<ManufacturerView | null>({ required: true })
-const props = defineProps<{ error?: string[] }>()
+/** `initialText`: a name to start with when no manufacturer is chosen (from a label); its list opens with "Create '<name>'". */
+const props = defineProps<{ error?: string[]; initialText?: string }>()
 const emit = defineEmits<{ busy: [busy: boolean]; unresolved: [unresolved: boolean] }>()
 
-const text = ref(model.value?.name ?? '')
+const text = ref(model.value?.name ?? props.initialText?.trim() ?? '')
 const matches = ref<ManufacturerView[]>([])
-const open = ref(false)
+// A name from a label shows its options at once, so creating it is one tap.
+const open = ref(!model.value && !!props.initialText?.trim())
 const creating = ref(false)
 const createFailed = ref(false)
 

@@ -17,7 +17,9 @@ const props = withDefaults(defineProps<{
    * The amount is disabled on its own while a save runs (`busy`).
    */
   lockFood?: boolean
-}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false })
+  /** A manufacturer name read from a label that matched none; the picker offers to create it. */
+  manufacturerText?: string
+}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false, manufacturerText: '' })
 const emit = defineEmits<{
   save: []
   /** True while the manufacturer picker is creating one or holds text that is not a chosen manufacturer. */
@@ -149,6 +151,7 @@ const NUTRIENTS = [
         <label for="manufacturer">Manufacturer (optional)</label>
         <ManufacturerPicker
           v-model="draft.manufacturer"
+          :initial-text="props.manufacturerText"
           :error="err('manufacturerId')"
           @busy="manufacturerBusy = $event"
           @unresolved="manufacturerUnresolved = $event"

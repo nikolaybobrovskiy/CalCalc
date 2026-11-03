@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SearchBox from '@/components/SearchBox.vue'
 import FoodResultList from '@/components/FoodResultList.vue'
@@ -7,7 +7,9 @@ import AmountPanel, { type AmountValue } from '@/components/AmountPanel.vue'
 import FoodForm from '@/components/FoodForm.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
-import { ApiError } from '@/api/client'
+import CameraButton from '@/components/CameraButton.vue'
+import RecognitionResult, { type RecognitionState } from '@/components/RecognitionResult.vue'
+import { ApiError, getHealth, recognize } from '@/api/client'
 import { appSync } from '@/data/appSync'
 import { setFavorite } from '@/data/repo'
 import { marksOf } from '@/data/syncStatus'
@@ -21,6 +23,8 @@ import { isValidDate, todayLocal, dateLabel } from '@/lib/date'
 import { amountGramsFor, draftToInput, emptyDraft, errorsUnder, isPortionAmount, portionAmount, type FoodDraft } from '@/lib/foodDraft'
 import { leaveWarning } from '@/lib/leaveWarning'
 import { parseNumber } from '@/lib/nutrition'
+import { PhotoUnusableError, resizeImage } from '@/lib/imageResize'
+import { draftFromProposal, manufacturerText, matchProposal, type RecognitionMatch } from '@/lib/recognition'
 
 const route = useRoute()
 const router = useRouter()
@@ -40,6 +44,8 @@ const mode = ref<Mode>('search')
 const selected = shallowRef<FoodSearchItem | null>(null)
 const amount = ref<AmountValue>({ gramsText: '', fraction: null })
 const draft = ref<FoodDraft>(emptyDraft())
+/** A label's manufacturer name that matched none, offered by the form's picker as "Create '<name>'". */
+const draftManufacturerText = ref('')
 const clientErrors = ref<Record<string, string[]>>({})
 /** Shown when Save or Retry is pressed with an empty or invalid amount. */
 const amountError = ref<string | null>(null)
@@ -68,6 +74,7 @@ const { retired } = useRetireOnLeave(() => saver.value)
 watch(retired, (isRetired) => {
   if (isRetired) {
     stopSearch()
+    closeRecognition()
   }
 }, { flush: 'sync' })
 /** True while the form must not save or change: a save runs, or this screen was left. */
@@ -134,15 +141,124 @@ function openCreate(text: string): void {
   }
   startForm()
   draft.value = emptyDraft(text)
+  draftManufacturerText.value = ''
   clientErrors.value = {}
   mode.value = 'create'
 }
+
+// ---- label photo (design items 53, 54) ------------------------------------------------------
+
+/** Whether the server has Hermes settings; the camera button shows only then. */
+const recognitionEnabled = ref(false)
+const healthController = new AbortController()
+onMounted(async () => {
+  try {
+    recognitionEnabled.value = (await getHealth(healthController.signal)).recognitionEnabled === true
+  } catch {
+    // Offline or no answer: label photos need the server, so the button stays hidden.
+  }
+})
+
+/** null: idle. Otherwise shown in place of the results list. */
+const recognition = shallowRef<RecognitionState | null>(null)
+/** The device's manufacturer for the open result (its draft uses it). */
+let recognitionMatch: RecognitionMatch | null = null
+let recognitionController: AbortController | null = null
+
+/** Stops a running recognition (its answer is then dropped) and closes the result. */
+function closeRecognition(): void {
+  recognitionController?.abort()
+  recognitionController = null
+  recognitionMatch = null
+  recognition.value = null
+}
+
+function recognitionMessage(e: unknown): string {
+  if (e instanceof PhotoUnusableError) {
+    return e.message
+  }
+  if (e instanceof ApiError) {
+    return e.kind === 'unreachable' ? 'Server unreachable.' : e.message
+  }
+  return 'The label could not be read.'
+}
+
+async function onPhoto(file: File): Promise<void> {
+  if (retired.value) {
+    return
+  }
+  closeRecognition()
+  const controller = new AbortController()
+  recognitionController = controller
+  recognition.value = { kind: 'recognizing' }
+  try {
+    // A photo that can't be used is not sent at all.
+    const image = await resizeImage(file)
+    if (controller.signal.aborted) {
+      return
+    }
+    const answer = await recognize(image, controller.signal)
+    const match = await matchProposal(answer.proposal)
+    // Cancel, "Type it instead", typing or leaving dropped this request: a late answer is not shown.
+    if (controller.signal.aborted) {
+      return
+    }
+    recognitionMatch = match
+    recognition.value = { kind: 'result', proposal: answer.proposal, candidates: match.candidates }
+  } catch (e) {
+    if (controller.signal.aborted) {
+      return
+    }
+    recognition.value = { kind: 'error', message: recognitionMessage(e) }
+  }
+}
+
+/** Cancel and "Type it instead": back to the search field. */
+function typeInstead(): void {
+  closeRecognition()
+  void Promise.resolve().then(() => searchBox.value?.focus())
+}
+
+// Typing in the search box drops the recognition.
+watch(query, () => {
+  if (recognition.value) {
+    closeRecognition()
+  }
+})
+
+function selectMatch(item: FoodSearchItem): void {
+  closeRecognition()
+  select(item)
+}
+
+function createFromLabel(): void {
+  const state = recognition.value
+  if (retired.value || state?.kind !== 'result') {
+    return
+  }
+  const manufacturer = recognitionMatch?.manufacturer ?? null
+  closeRecognition()
+  startForm()
+  draft.value = draftFromProposal(state.proposal, manufacturer)
+  draftManufacturerText.value = manufacturerText(state.proposal, manufacturer)
+  clientErrors.value = {}
+  mode.value = 'create'
+}
+
+onBeforeUnmount(() => {
+  healthController.abort()
+  closeRecognition()
+})
 
 /**
  * Enter in the search box: when the finished search found nothing and shows "Create '<text>'",
  * it opens the create form exactly as tapping that row does. With results, Enter does nothing new.
  */
 function onSearchEnter(): void {
+  // While a photo is read or its result is shown, the list is replaced and Enter does nothing.
+  if (recognition.value) {
+    return
+  }
   if (createText.value) {
     openCreate(createText.value)
   }
@@ -283,15 +399,30 @@ function retry(): void {
     <RetiredNotice v-if="retired" />
 
     <template v-if="mode === 'search'">
-      <SearchBox ref="searchBox" v-model="query" autofocus :disabled="retired" @enter="onSearchEnter" />
-      <p v-if="searchError" class="error-text">
-        {{ searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message }}
-        <button type="button" class="btn btn-small" :disabled="retired" @click="refresh">Retry</button>
-      </p>
-      <FoodResultList :items="results" :create-text="createText" :marks="foodMarks" @select="select" @toggle-favorite="toggleFavorite" @create="openCreate" />
-      <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted">
-        No foods yet. Type a name to create one.
-      </p>
+      <SearchBox ref="searchBox" v-model="query" autofocus :disabled="retired" @enter="onSearchEnter">
+        <template #camera>
+          <CameraButton :enabled="recognitionEnabled" :disabled="retired" @photo="onPhoto" />
+        </template>
+      </SearchBox>
+      <RecognitionResult
+        v-if="recognition"
+        :state="recognition"
+        :disabled="retired"
+        @select="selectMatch"
+        @create="createFromLabel"
+        @cancel="typeInstead"
+        @type-instead="typeInstead"
+      />
+      <template v-else>
+        <p v-if="searchError" class="error-text">
+          {{ searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message }}
+          <button type="button" class="btn btn-small" :disabled="retired" @click="refresh">Retry</button>
+        </p>
+        <FoodResultList :items="results" :create-text="createText" :marks="foodMarks" @select="select" @toggle-favorite="toggleFavorite" @create="openCreate" />
+        <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted">
+          No foods yet. Type a name to create one.
+        </p>
+      </template>
     </template>
 
     <template v-else-if="mode === 'amount' && selected">
@@ -305,6 +436,7 @@ function retry(): void {
       <FoodForm
         v-model="draft"
         mode="log"
+        :manufacturer-text="draftManufacturerText"
         :errors="formErrors"
         :busy="busy"
         :lock-food="busy"

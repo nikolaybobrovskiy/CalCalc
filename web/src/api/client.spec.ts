@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { API_HEADER, ApiError, getServerDay, parseProblem, pushSync, reloadForNewVersion, setReloadHandler } from './client'
+import { API_HEADER, ApiError, getServerDay, parseProblem, pushSync, recognize, reloadForNewVersion, setReloadHandler } from './client'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -114,5 +114,31 @@ describe('client', () => {
 
     expect(error.kind).toBe('server')
     expect(error.status).toBe(500)
+  })
+
+  it('sends a label photo as the multipart field image', async () => {
+    const view = { correlationId: 'c1', proposal: { kind: 'label', name: 'Kefir 2.5%' }, manufacturerId: null, candidates: [] }
+    const fetchMock = vi.fn(async () => jsonResponse(200, view))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await recognize(new Blob(['jpeg'], { type: 'image/jpeg' }))
+
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(path).toBe('/api/recognitions')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBeInstanceOf(FormData)
+    expect((init.body as FormData).get('image')).toBeInstanceOf(Blob)
+    expect((init.headers as Record<string, string>)['Content-Type']).toBeUndefined()
+    expect(result.proposal.name).toBe('Kefir 2.5%')
+  })
+
+  it('keeps the category of a recognition error', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(504, { status: 504, title: 'Hermes timeout', detail: 'Hermes did not answer in time.', category: 'timeout' })))
+
+    const error = await recognize(new Blob(['jpeg'])).catch((e: unknown) => e) as ApiError
+
+    expect(error.kind).toBe('server')
+    expect(error.category).toBe('timeout')
+    expect(error.message).toBe('Hermes did not answer in time.')
   })
 })

@@ -1,8 +1,7 @@
 # CalCalc operations
 
-This page covers running CalCalc stage 1 on the Windows PC: settings, the Windows
-service, logs, backups and restoring a backup. Hermes settings for label photos
-(stage 2) are added with that stage.
+This page covers running CalCalc on the Windows PC: settings, label photos through
+Hermes, the Windows service, logs, backups and restoring a backup.
 
 ## Settings
 
@@ -17,6 +16,7 @@ development (`dotnet run`), not by the installed service.
 | `Backup:Folder` | `backups` | Folder for database backup copies |
 | `Backup:Keep` | `30` | Number of daily backup copies kept |
 | `Serilog:MinimumLevel` | `Information` | Log levels |
+| `Hermes:BaseUrl`, `Hermes:ApiKey`, `Hermes:Provider`, `Hermes:Model` | empty | Label photos through Hermes; see [Label photos (Hermes)](#label-photos-hermes) |
 
 A relative `Storage:DataFolder` or `Backup:Folder` is resolved against the install
 folder, not the working directory (a Windows service starts in `System32`). For the
@@ -96,6 +96,99 @@ To start a device over (for example after testing), clear the site data for the 
 address in the browser settings. Waiting changes on that device are lost, so check that
 the status says "Synced" first.
 
+## Label photos (Hermes)
+
+The camera icon in the search field of the Add screen sends a photo of a food label to
+Hermes, which reads the name, nutrition values, basis, portion weight and manufacturer.
+The app then shows matching foods from the device and "Create new from label", which
+opens the new-food form filled with the label's values. Nothing is saved until you
+confirm and save as usual. Photos are not stored: the server holds each one in memory
+for the call only.
+
+### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Hermes:BaseUrl` | empty | Address of the Hermes API server, for example `http://127.0.0.1:8642`; the app calls `{BaseUrl}/v1/chat/completions` and `{BaseUrl}/v1/models` |
+| `Hermes:ApiKey` | empty | The Hermes API server key, sent as `Authorization: Bearer <key>` |
+| `Hermes:Provider` | empty | The provider Hermes uses for the call (for example `openrouter`) |
+| `Hermes:Model` | empty | The model Hermes uses; it must read images |
+| `Hermes:TimeoutSeconds` | `60` | How long the app waits for an answer |
+| `Hermes:MaxImageBytes` | `2000000` | Largest photo the server accepts; the phone always shrinks photos to at most 2 MB before sending, whatever this setting says |
+
+Label photos are on only when `BaseUrl`, `ApiKey`, `Provider` and `Model` are all
+set; otherwise the camera icon is hidden. If only some of them are set, or `BaseUrl`
+is not an absolute `http://` or `https://` address, the server logs a warning at
+startup and keeps label photos off. `GET /api/health` shows
+`"recognitionEnabled": true` when they are on.
+
+Keep the API key out of `appsettings.json`. For the installed service, set the
+settings as system environment variables (elevated PowerShell), then restart the
+service:
+
+```powershell
+[Environment]::SetEnvironmentVariable('Hermes__BaseUrl', 'http://127.0.0.1:8642', 'Machine')
+[Environment]::SetEnvironmentVariable('Hermes__ApiKey', '<key>', 'Machine')
+[Environment]::SetEnvironmentVariable('Hermes__Provider', '<provider>', 'Machine')
+[Environment]::SetEnvironmentVariable('Hermes__Model', '<model>', 'Machine')
+Restart-Service CalCalc
+```
+
+For development (`dotnet run`), use user secrets instead, from the repository root:
+
+```
+dotnet user-secrets set "Hermes:BaseUrl" "http://127.0.0.1:8642" --project src/CalCalc.Server
+dotnet user-secrets set "Hermes:ApiKey" "<key>" --project src/CalCalc.Server
+dotnet user-secrets set "Hermes:Provider" "<provider>" --project src/CalCalc.Server
+dotnet user-secrets set "Hermes:Model" "<model>" --project src/CalCalc.Server
+```
+
+The Hermes agent may still use its tools while it reads a label; the app asks it not
+to and uses only the checked fields of the answer. Pointing `BaseUrl` at a Hermes
+profile without tools removes this risk without other changes.
+
+### Health check
+
+`GET /api/health/hermes` asks Hermes for `{BaseUrl}/v1/models` with the key, waiting
+at most 3 s, and answers for example `{"enabled":true,"status":"ok","httpStatus":200}`:
+
+| `status` | Meaning |
+|---|---|
+| `ok` | Hermes answered and accepted the key |
+| `unauthorized` | Hermes answered 401 or 403: the key is wrong |
+| `upstream_error` | Hermes answered with another error; see `httpStatus` |
+| `unreachable` | No answer: Hermes is not running or `BaseUrl` is wrong |
+| `timeout` | No answer within 3 s |
+| `disabled` | The settings are not complete (`"enabled": false`) |
+
+The check is for diagnosis only; it does not show or hide the camera icon.
+
+### Errors
+
+An error is shown on the Add screen with "Type it instead", which goes back to
+search; nothing is saved. The server's error answer has a `category`, and its log
+line has the same category with the correlation id and duration:
+
+| Category | HTTP | Meaning |
+|---|---|---|
+| `unreadable` | 422 | Hermes could not read the nutrition values; take a sharper photo of the table |
+| `timeout` | 504 | Hermes did not answer within `TimeoutSeconds`. The run may go on in Hermes until its own limits end it |
+| `unreachable` | 502 | Hermes could not be reached; check that it runs and `BaseUrl` |
+| `upstream_error` | 502 | Hermes answered with an error; a 401 (wrong key) is logged as an authentication problem |
+| `invalid_response` | 502 | Hermes answered, but not with one complete JSON label reading (or values out of range) |
+| `busy` | 429 | Another photo is being read; wait for it to finish |
+| `image_too_large` | 413 | The photo is over `MaxImageBytes` |
+| `unsupported_image` | 415 | Not a JPEG, PNG or WebP image |
+| `bad_request` | 400 | The upload was not a multipart form with the field `image` |
+| `recognition_disabled` | 404 | The Hermes settings are not complete |
+
+"Photo can't be used" comes from the app itself: the photo could not be opened, or
+stayed over 2 MB after shrinking, so it was not sent.
+
+The app finds matching foods on the device, by the label's name and manufacturer, so
+it also sees foods that are not synced yet. The server's own answer lists its matches
+too (for curl and tests); the app does not use them.
+
 ## Logs
 
 Logs are written to `<DataFolder>\logs\calcalc-<yyyyMMdd>.log`, one file per day,
@@ -131,7 +224,8 @@ sc.exe start CalCalc
 
 The service account must be able to write to the data and backup folders. Check it
 with `curl http://127.0.0.1:5180/api/health`; a working server answers
-`{"status":"ok","apiVersion":4,"database":"ok"}`.
+`{"status":"ok","apiVersion":4,"database":"ok","recognitionEnabled":false}`
+(`true` once the Hermes settings are filled).
 
 Other service commands (elevated PowerShell):
 

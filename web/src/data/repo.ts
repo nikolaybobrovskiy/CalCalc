@@ -835,6 +835,18 @@ export async function searchManufacturers(q: string, _signal?: AbortSignal): Pro
   })
 }
 
+/** The manufacturer whose normalised name equals `name`'s, not archived; null when there is none. */
+export async function findManufacturerByName(name: string, _signal?: AbortSignal): Promise<ManufacturerView | null> {
+  const searchName = normalizeSearch(name ?? '')
+  if (searchName === '') {
+    return null
+  }
+  return readTx(async (tx) => {
+    const found = (await tx.objectStore('manufacturers').index('searchName').getAll(searchName)).find((m) => !m.isArchived)
+    return found ? { id: found.uid, name: found.name } : null
+  })
+}
+
 /** Creates a manufacturer, or returns the one with the same normalised name (unarchived first). */
 export async function createManufacturer(name: string, _signal?: AbortSignal): Promise<ManufacturerView> {
   const errors: FieldErrors = {}

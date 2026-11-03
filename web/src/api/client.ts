@@ -1,6 +1,6 @@
 // HTTP layer: a fetch wrapper that sends the API version header, reloads the page when the
 // server says this bundle is out of date, and turns errors into one ApiError shape.
-import type { EntryUpdate, HealthView, PushOp, ServerDayView, ServerEntryView, SyncPullView, SyncPushView } from './types'
+import type { EntryUpdate, HealthView, PushOp, RecognitionView, ServerDayView, ServerEntryView, SyncPullView, SyncPushView } from './types'
 
 export const API_HEADER = 'X-CalCalc-Api'
 
@@ -19,13 +19,16 @@ export class ApiError extends Error {
   readonly status: number | null
   /** Field errors keyed by camelCase JSON path, for example `newFood.kcal`. */
   readonly fieldErrors: Record<string, string[]>
+  /** The problem's `category` extension when the server sends one (recognition errors), else null. */
+  readonly category: string | null
 
-  constructor(kind: ApiErrorKind, message: string, status: number | null = null, fieldErrors: Record<string, string[]> = {}) {
+  constructor(kind: ApiErrorKind, message: string, status: number | null = null, fieldErrors: Record<string, string[]> = {}, category: string | null = null) {
     super(message)
     this.name = 'ApiError'
     this.kind = kind
     this.status = status
     this.fieldErrors = fieldErrors
+    this.category = category
   }
 }
 
@@ -114,12 +117,14 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+/** Sends `body` as JSON, or a `FormData` as it is (multipart; the browser sets the content type). */
 export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<ApiResponse<T>> {
   const headers: Record<string, string> = {
     [API_HEADER]: String(__API_VERSION__),
     Accept: 'application/json',
   }
-  if (body !== undefined) {
+  const form = body instanceof FormData
+  if (body !== undefined && !form) {
     headers['Content-Type'] = 'application/json'
   }
 
@@ -128,7 +133,7 @@ export async function request<T>(method: string, path: string, body?: unknown, s
     response = await fetch(path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : form ? body : JSON.stringify(body),
       signal,
     })
   } catch (error) {
@@ -166,7 +171,10 @@ export async function request<T>(method: string, path: string, body?: unknown, s
 
   const { fieldErrors, message } = parseProblem(data, response.status)
   const kind: ApiErrorKind = response.status === 400 && Object.keys(fieldErrors).length > 0 ? 'validation' : 'server'
-  throw new ApiError(kind, message, response.status, fieldErrors)
+  const category = data && typeof data === 'object' && typeof (data as { category?: unknown }).category === 'string'
+    ? (data as { category: string }).category
+    : null
+  throw new ApiError(kind, message, response.status, fieldErrors, category)
 }
 
 function isProblem(data: unknown): boolean {
@@ -176,9 +184,9 @@ function isProblem(data: unknown): boolean {
 const enc = encodeURIComponent
 
 // The screens read and write the device's copy (src/data/repo.ts), which the sync engine keeps in
-// step with the server. The app itself calls only these endpoints: sync, and for days older than
-// the device keeps, the day, entry update and entry delete endpoints (online only). The other food,
-// manufacturer and entry endpoints stay on the server for curl and tests.
+// step with the server. The app itself calls only these endpoints: sync, health, label recognition,
+// and for days older than the device keeps, the day, entry update and entry delete endpoints
+// (online only). The other food, manufacturer and entry endpoints stay on the server for curl and tests.
 
 /** A day from the server, for days older than the device keeps (see src/data/repo.ts). */
 export const getServerDay = async (date: string, signal?: AbortSignal): Promise<ServerDayView> =>
@@ -200,3 +208,11 @@ export const pushSync = async (ops: PushOp[], signal?: AbortSignal): Promise<Syn
 // Health
 export const getHealth = async (signal?: AbortSignal): Promise<HealthView> =>
   (await request<HealthView>('GET', '/api/health', undefined, signal)).data
+
+// Label recognition (stage 2)
+/** Sends a label photo as the multipart field `image`; the server writes nothing. */
+export const recognize = async (image: Blob, signal?: AbortSignal): Promise<RecognitionView> => {
+  const body = new FormData()
+  body.append('image', image, 'label.jpg')
+  return (await request<RecognitionView>('POST', '/api/recognitions', body, signal)).data
+}
