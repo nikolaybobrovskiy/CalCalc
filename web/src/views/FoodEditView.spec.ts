@@ -17,13 +17,13 @@ const api = vi.hoisted(() => ({
   searchManufacturers: vi.fn(),
 }))
 
-vi.mock('@/api/client', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@/api/client')>()
+vi.mock('@/data/repo', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/data/repo')>()
   return { ...original, ...api }
 })
 
 const kefir: FoodView = {
-  id: 12, name: 'Kefir 2.5%', manufacturerId: 4, manufacturerName: 'Prostokvashino', isFavorite: false,
+  id: '12', name: 'Kefir 2.5%', manufacturerId: '4', manufacturerName: 'Prostokvashino', isFavorite: false,
   basis: 'Per100g', kcal: 53, protein: 2.9, fat: 2.5, carbs: 4, standardPortionGrams: null, portions: [],
   source: 'Manual', isArchived: false,
 }
@@ -101,7 +101,7 @@ describe('FoodEditView manufacturer', () => {
     await flushPromises()
 
     expect(api.updateFood).toHaveBeenCalledOnce()
-    expect(api.updateFood.mock.calls[0][1]).toMatchObject({ manufacturerId: 4, kcal: 55 })
+    expect(api.updateFood.mock.calls[0][1]).toMatchObject({ manufacturerId: '4', kcal: 55 })
   })
 
   it('leaves the manufacturer empty for a food without one', async () => {

@@ -3,7 +3,7 @@ import { effectScope, nextTick } from 'vue'
 import { SEARCH_DEBOUNCE_MS, useFoodSearch } from './useFoodSearch'
 import type { FoodSearchItem } from '@/api/types'
 
-function food(id: number, name: string): FoodSearchItem {
+function food(id: string, name: string): FoodSearchItem {
   return {
     id, name, manufacturerId: null, manufacturerName: null, isFavorite: false, basis: 'Per100g',
     kcal: 110, protein: 4, fat: 1, carbs: 21, standardPortionGrams: null, portions: [],
@@ -31,7 +31,7 @@ describe('useFoodSearch', () => {
   afterEach(() => vi.useRealTimers())
 
   it('loads favourites and recent foods for the empty query on start', async () => {
-    const search = vi.fn(async (_q: string, _limit: number, _signal: AbortSignal) => [food(1, 'Buckwheat, boiled')])
+    const search = vi.fn(async (_q: string, _limit: number, _signal: AbortSignal) => [food('f1', 'Buckwheat, boiled')])
     const scope = effectScope()
     const s = scope.run(() => useFoodSearch(search))!
     await vi.runAllTimersAsync()
@@ -54,10 +54,10 @@ describe('useFoodSearch', () => {
 
     expect(signals.get('bu')!.aborted).toBe(true)
 
-    pending.get('buck')!([food(1, 'Buckwheat, boiled')])
+    pending.get('buck')!([food('f1', 'Buckwheat, boiled')])
     await vi.runAllTimersAsync()
     // The older query answers last; its results must not replace the newer ones.
-    pending.get('bu')!([food(2, 'Bulgur'), food(1, 'Buckwheat, boiled')])
+    pending.get('bu')!([food('f2', 'Bulgur'), food('f1', 'Buckwheat, boiled')])
     await vi.runAllTimersAsync()
 
     expect(s.results.value.map((f) => f.name)).toEqual(['Buckwheat, boiled'])
@@ -77,13 +77,13 @@ describe('useFoodSearch', () => {
     expect(signals.get('bu')!.aborted).toBe(true)
 
     // 'bu' answers before the 'buck' request has even been sent.
-    pending.get('bu')!([food(2, 'Bulgur')])
+    pending.get('bu')!([food('f2', 'Bulgur')])
     await vi.advanceTimersByTimeAsync(50)
     expect(s.results.value).toEqual([])
     expect(s.loading.value).toBe(true)
 
     await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
-    pending.get('buck')!([food(1, 'Buckwheat, boiled')])
+    pending.get('buck')!([food('f1', 'Buckwheat, boiled')])
     await vi.runAllTimersAsync()
     expect(s.results.value.map((f) => f.name)).toEqual(['Buckwheat, boiled'])
     scope.stop()
@@ -117,7 +117,7 @@ describe('useFoodSearch', () => {
 
     s.stop()
     expect(signals.get('')!.aborted).toBe(true)
-    pending.get('')!([food(1, 'Kefir 2.5%')])
+    pending.get('')!([food('f1', 'Kefir 2.5%')])
     await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
     await type(s, 'yogurt')
     await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)

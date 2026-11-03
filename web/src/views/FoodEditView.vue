@@ -4,7 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import FoodForm from '@/components/FoodForm.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
-import { ApiError, archiveFood, getFood, updateFood } from '@/api/client'
+import { ApiError } from '@/api/client'
+import { archiveFood, getFood, updateFood } from '@/data/repo'
 import type { FoodView, ManufacturerView } from '@/api/types'
 import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
@@ -17,7 +18,7 @@ const route = useRoute()
 const router = useRouter()
 const { show } = useToasts()
 
-const id = computed(() => Number(route.params.id))
+const id = computed(() => String(route.params.id))
 const food = shallowRef<FoodView | null>(null)
 const draft = ref<FoodDraft | null>(null)
 const original = ref('')

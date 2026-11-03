@@ -1,5 +1,10 @@
-// TypeScript mirrors of the server DTOs (design: wire conventions, items 16, 19, 20, 22, 23).
-// JSON is camelCase, enums are strings, dates are yyyy-MM-dd, optional fields are null.
+// The shapes the screens work with, and TypeScript mirrors of the server's day and sync DTOs
+// (design: wire conventions, items 16, 19, 20, 22, 23, Offline sync). JSON is camelCase, enums are
+// strings, dates are yyyy-MM-dd, optional fields are null.
+//
+// The screens read and write the device's own copy (src/data). There, foods, manufacturers and
+// portions are known by their client GUID (`Uid` on the server), so every `id` of those below is
+// that GUID as text. Entry ids are client GUIDs as before.
 
 export type NutritionBasis = 'Per100g' | 'PerPortion'
 export type FoodSource = 'Manual' | 'Label' | 'Estimate'
@@ -12,15 +17,17 @@ export interface NutritionValues {
 }
 
 export interface PortionDto {
-  id: number | null
+  /** The portion's uid; null for a portion added in the form. */
+  id: string | null
   name: string | null
   grams: number | null
 }
 
 export interface FoodSearchItem {
-  id: number
+  /** The food's uid. */
+  id: string
   name: string
-  manufacturerId: number | null
+  manufacturerId: string | null
   manufacturerName: string | null
   isFavorite: boolean
   basis: NutritionBasis
@@ -37,10 +44,10 @@ export interface FoodView extends FoodSearchItem {
   isArchived: boolean
 }
 
-/** Food create and update body. Values may be null so the server reports a missing value as a field error. */
+/** Food create and update values. Values may be null so a missing value is reported as a field error. */
 export interface FoodInput {
   name: string | null
-  manufacturerId: number | null
+  manufacturerId: string | null
   basis: NutritionBasis | null
   kcal: number | null
   protein: number | null
@@ -53,7 +60,8 @@ export interface FoodInput {
 }
 
 export interface ManufacturerView {
-  id: number
+  /** The manufacturer's uid. */
+  id: string
   name: string
 }
 
@@ -77,7 +85,7 @@ export interface QuickInput {
 export interface EntryCreate {
   id: string
   date: string
-  foodId: number | null
+  foodId: string | null
   newFood: FoodInput | null
   grams: number | null
   portionFraction: number | null
@@ -97,8 +105,8 @@ export interface EntryView {
   date: string
   /** `Quick` for an entry typed in without a food. Missing in entries cached by an older app version (a food entry). */
   kind?: 'Food' | 'Quick'
-  /** Null for a quick entry. */
-  foodId: number | null
+  /** The food's uid; null for a quick entry. */
+  foodId: string | null
   /** The food name; for a quick entry its note, or "Quick entry". */
   foodName: string
   /** The note of a quick entry; null for a food entry or when empty. */
@@ -133,4 +141,161 @@ export interface HealthView {
   status: string
   apiVersion: number
   database: 'ok' | 'error'
+}
+
+// ---- server bodies ---------------------------------------------------------------------------
+
+/** An entry as `GET /api/days/{date}` returns it: the food by its integer id and by its uid. */
+export interface ServerEntryView extends Omit<EntryView, 'foodId'> {
+  foodId: number | null
+  foodUid: string | null
+}
+
+export interface ServerDayView {
+  date: string
+  totals: NutritionValues
+  entries: ServerEntryView[]
+}
+
+// ---- sync (design: Offline sync) -------------------------------------------------------------
+
+export interface ManufacturerSync {
+  uid: string
+  name: string
+  isArchived: boolean
+  editedAt: string
+}
+
+export interface PortionSync {
+  uid: string
+  name: string
+  grams: number
+}
+
+export interface FoodSync {
+  uid: string
+  name: string
+  manufacturerUid: string | null
+  isFavorite: boolean
+  basis: NutritionBasis
+  kcal: number
+  protein: number
+  fat: number
+  carbs: number
+  standardPortionGrams: number | null
+  source: FoodSource
+  useCount: number
+  lastUsedAt: string | null
+  isArchived: boolean
+  editedAt: string
+  portions: PortionSync[]
+}
+
+export type EntryKind = 'Food' | 'Quick'
+
+/** An entry with its own values and snapshot; `foodName` of a quick entry is its note or "Quick entry". */
+export interface EntrySync {
+  id: string
+  date: string
+  kind: EntryKind
+  foodUid: string | null
+  foodName: string
+  note: string | null
+  grams: number | null
+  portionFraction: number | null
+  kcal: number
+  protein: number
+  fat: number
+  carbs: number
+  kcalPerPortion: number | null
+  proteinPerPortion: number | null
+  fatPerPortion: number | null
+  carbsPerPortion: number | null
+  kcalPer100g: number | null
+  proteinPer100g: number | null
+  fatPer100g: number | null
+  carbsPer100g: number | null
+  loggedAt: string
+  editedAt: string
+}
+
+export interface SyncPullView {
+  cursor: number
+  hasMore: boolean
+  reset: boolean
+  manufacturers: ManufacturerSync[]
+  foods: FoodSync[]
+  entries: EntrySync[]
+  deletedEntries: { id: string; deletedAt: string }[]
+  entriesOutsideWindow: string[]
+}
+
+export type SyncOpType = 'UpsertManufacturer' | 'UpsertFood' | 'UpsertEntry' | 'DeleteEntry'
+
+export interface ManufacturerState {
+  uid: string
+  name: string
+  isArchived: boolean
+}
+
+/** The whole food after a change, portions included. */
+export interface FoodState {
+  uid: string
+  name: string
+  manufacturerUid: string | null
+  basis: NutritionBasis
+  kcal: number
+  protein: number
+  fat: number
+  carbs: number
+  standardPortionGrams: number | null
+  isFavorite: boolean
+  isArchived: boolean
+  source: FoodSource
+  portions: PortionSync[]
+}
+
+/** The whole entry after a change: a food entry with its snapshot, or a quick entry with `quick`. */
+export interface EntryState {
+  id: string
+  date: string
+  kind: EntryKind
+  foodUid: string | null
+  foodName: string | null
+  grams: number | null
+  portionFraction: number | null
+  kcalPer100g: number | null
+  proteinPer100g: number | null
+  fatPer100g: number | null
+  carbsPer100g: number | null
+  kcalPerPortion: number | null
+  proteinPerPortion: number | null
+  fatPerPortion: number | null
+  carbsPerPortion: number | null
+  quick: QuickInput | null
+}
+
+/** One change made on the device; the payload that matches `type` is set and the others are null. */
+export interface PushOp {
+  opId: string
+  type: SyncOpType
+  /** Device time of the change, ISO 8601 with `Z`. */
+  editedAt: string
+  manufacturer: ManufacturerState | null
+  food: FoodState | null
+  entry: EntryState | null
+  entryId: string | null
+}
+
+export type PushStatus = 'Applied' | 'Superseded' | 'Deleted' | 'Rejected' | 'Merged'
+
+export interface PushResult {
+  opId: string | null
+  status: PushStatus
+  errors: Record<string, string[]> | null
+  mergedInto: string | null
+}
+
+export interface SyncPushView {
+  results: PushResult[]
 }

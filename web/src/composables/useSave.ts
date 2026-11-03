@@ -1,5 +1,6 @@
 import { ref, shallowRef } from 'vue'
-import { ApiError, createEntry, updateEntry, type ApiResponse } from '@/api/client'
+import { ApiError, type ApiResponse } from '@/api/client'
+import { createEntry, updateEntry } from '@/data/repo'
 import type { EntryCreate, EntryUpdate, EntryView, QuickInput } from '@/api/types'
 import { newUuid } from '@/lib/uuid'
 

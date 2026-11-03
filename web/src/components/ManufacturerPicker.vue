@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { createManufacturer, searchManufacturers } from '@/api/client'
+import { createManufacturer, searchManufacturers } from '@/data/repo'
 import type { ManufacturerView } from '@/api/types'
 
 const model = defineModel<ManufacturerView | null>({ required: true })

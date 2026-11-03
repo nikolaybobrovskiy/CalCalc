@@ -20,8 +20,8 @@ const api = vi.hoisted(() => ({
   setFavorite: vi.fn(),
 }))
 
-vi.mock('@/api/client', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@/api/client')>()
+vi.mock('@/data/repo', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/data/repo')>()
   return { ...original, ...api }
 })
 
@@ -34,7 +34,7 @@ let creates: EntryCreate[]
 
 function saved(overrides: Partial<EntryView> = {}): EntryView {
   return {
-    id: 'x', date: DATE, foodId: 12, foodName: 'Soup', manufacturerName: null,
+    id: 'x', date: DATE, foodId: '12', foodName: 'Soup', manufacturerName: null,
     grams: null, portionFraction: 1, kcal: 150, protein: 6, fat: 4, carbs: 20, kcalPerPortion: null, proteinPerPortion: null, fatPerPortion: null, carbsPerPortion: null, kcalPer100g: null, proteinPer100g: null, fatPer100g: null, carbsPer100g: null,
     ...overrides,
   }
@@ -65,7 +65,7 @@ async function searchNothing(text: string): Promise<void> {
 }
 
 const FOOD: FoodSearchItem = {
-  id: 12, name: 'Soup', manufacturerId: null, manufacturerName: null, isFavorite: false,
+  id: '12', name: 'Soup', manufacturerId: null, manufacturerName: null, isFavorite: false,
   basis: 'Per100g', kcal: 60, protein: 3, fat: 2, carbs: 8, standardPortionGrams: null, portions: [],
 }
 

@@ -201,7 +201,8 @@ public sealed class SyncTests(TestAppFactory factory) : IClassFixture<TestAppFac
 
         // The older endpoints see the same data.
         var day = await Api.GetJsonAsync(client, $"/api/days/{Today}");
-        Assert.Contains(day.GetProperty("entries").EnumerateArray(), e => e.GetProperty("id").GetGuid() == entryId);
+        var dayEntry = Assert.Single(day.GetProperty("entries").EnumerateArray(), e => e.GetProperty("id").GetGuid() == entryId);
+        Assert.Equal(foodUid, dayEntry.GetProperty("foodUid").GetGuid());
     }
 
     [Fact]

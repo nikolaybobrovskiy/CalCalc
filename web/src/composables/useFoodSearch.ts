@@ -1,5 +1,7 @@
 import { onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { ApiError, searchFoods } from '@/api/client'
+import { ApiError } from '@/api/client'
+import { dataVersion } from '@/data/changes'
+import { searchFoods } from '@/data/repo'
 import type { FoodSearchItem } from '@/api/types'
 
 export const SEARCH_DEBOUNCE_MS = 150
@@ -99,6 +101,13 @@ export function useFoodSearch(search: SearchFn = searchFoods, limit = 20) {
   }
 
   watch(query, schedule)
+
+  // A sync or a local write changed the foods on this device: run the current query again.
+  watch(dataVersion, () => {
+    if (timer === null) {
+      void run()
+    }
+  })
 
   // The empty query lists favourites and recently used foods, so load it straight away.
   void run()

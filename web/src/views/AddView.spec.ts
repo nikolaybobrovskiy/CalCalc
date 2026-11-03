@@ -21,8 +21,8 @@ const api = vi.hoisted(() => ({
   setFavorite: vi.fn(),
 }))
 
-vi.mock('@/api/client', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@/api/client')>()
+vi.mock('@/data/repo', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/data/repo')>()
   return { ...original, ...api }
 })
 
@@ -31,14 +31,14 @@ const DATE = '2026-10-28'
 
 function saved(overrides: Partial<EntryView> = {}): EntryView {
   return {
-    id: 'x', date: DATE, foodId: 12, foodName: 'Syrniki with raisins', manufacturerName: null,
+    id: 'x', date: DATE, foodId: '12', foodName: 'Syrniki with raisins', manufacturerName: null,
     grams: 150, portionFraction: null, kcal: 330, protein: 22.5, fat: 15, carbs: 27, kcalPerPortion: null, proteinPerPortion: null, fatPerPortion: null, carbsPerPortion: null, kcalPer100g: null, proteinPer100g: null, fatPer100g: null, carbsPer100g: null,
     ...overrides,
   }
 }
 
 const FOOD: FoodSearchItem = {
-  id: 12, name: 'Syrniki with raisins', manufacturerId: null, manufacturerName: null, isFavorite: false,
+  id: '12', name: 'Syrniki with raisins', manufacturerId: null, manufacturerName: null, isFavorite: false,
   basis: 'Per100g', kcal: 220, protein: 15, fat: 10, carbs: 18, standardPortionGrams: 200, portions: [],
 }
 
@@ -505,7 +505,7 @@ describe('AddView save flow', () => {
 
   it('locks the named portion buttons while a chosen food is saved', async () => {
     const answers = createHangs()
-    const glass: FoodSearchItem = { ...FOOD, portions: [{ id: 3, name: 'Glass', grams: 250 }] }
+    const glass: FoodSearchItem = { ...FOOD, portions: [{ id: '3', name: 'Glass', grams: 250 }] }
     await openAmountPanel(glass)
     await wrapper.find('[data-test="amount-grams"]').setValue('150')
     await save()
@@ -661,9 +661,9 @@ describe('AddView save flow', () => {
     await save()
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
 
-    const older = router.push({ name: 'food', params: { id: 12 } })
+    const older = router.push({ name: 'food', params: { id: '12' } })
     await flushPromises()
-    const newer = router.push({ name: 'food', params: { id: 12 } })
+    const newer = router.push({ name: 'food', params: { id: '12' } })
     await flushPromises()
     // The second leave asks nothing: the form was already closed by the first one.
     expect(confirm).toHaveBeenCalledOnce()
@@ -702,7 +702,7 @@ describe('AddView save flow', () => {
     await flushPromises()
     expect(api.setFavorite).toHaveBeenCalledOnce()
 
-    await router.push({ name: 'food', params: { id: 12 } }).catch(() => {})
+    await router.push({ name: 'food', params: { id: '12' } }).catch(() => {})
     await flushPromises()
     expect(routeName()).toBe(outcome === 'failed' ? 'add' : 'food')
 
@@ -720,7 +720,7 @@ describe('AddView save flow', () => {
     await wrapper.find('[data-test="search-input"]').setValue('kef')
     const searches = api.searchFoods.mock.calls.length
 
-    await router.push({ name: 'food', params: { id: 12 } }).catch(() => {})
+    await router.push({ name: 'food', params: { id: '12' } }).catch(() => {})
     await flushPromises()
     expect(routeName()).toBe('add')
     expect(wrapper.find('[data-test="retired-notice"]').exists()).toBe(true)
@@ -776,7 +776,7 @@ describe('AddView save flow', () => {
       for (let i = 0; i < steps; i++) {
         await Promise.resolve()
       }
-      const leave = realPush({ name: 'food', params: { id: 12 } })
+      const leave = realPush({ name: 'food', params: { id: '12' } })
       await flushPromises()
       foodLoads.forEach((load) => load())
       await leave

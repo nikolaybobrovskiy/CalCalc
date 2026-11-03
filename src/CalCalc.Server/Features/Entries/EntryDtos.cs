@@ -143,12 +143,15 @@ public sealed record QuickInput(decimal? Kcal, decimal? Protein, decimal? Fat, d
 /// A logged entry. <c>Grams</c> is null for a portion-only food (no weight known); the amount
 /// is then the <c>PortionFraction</c> alone. A quick entry has no food: <c>FoodId</c> is null,
 /// <c>FoodName</c> is its note (or "Quick entry"), and grams and snapshots are null.
+/// <c>FoodUid</c> is the food's client GUID, so a device can change an entry of a day older than
+/// the days it keeps (it knows foods only by <c>Uid</c>).
 /// </summary>
 public sealed record EntryView(
     Guid Id,
     DateOnly Date,
     EntryKind Kind,
     int? FoodId,
+    Guid? FoodUid,
     string FoodName,
     string? Note,
     string? ManufacturerName,
@@ -178,6 +181,7 @@ public sealed record EntryView(
             entry.Date,
             entry.Kind,
             entry.FoodId,
+            entry.Food?.Uid,
             entry.Kind == EntryKind.Quick ? entry.Note ?? QuickName : entry.FoodName,
             entry.Note,
             entry.Food?.Manufacturer?.Name,

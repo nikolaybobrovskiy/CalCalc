@@ -1,16 +1,6 @@
 // HTTP layer: a fetch wrapper that sends the API version header, reloads the page when the
 // server says this bundle is out of date, and turns errors into one ApiError shape.
-import type {
-  DayView,
-  EntryCreate,
-  EntryUpdate,
-  EntryView,
-  FoodInput,
-  FoodSearchItem,
-  FoodView,
-  HealthView,
-  ManufacturerView,
-} from './types'
+import type { EntryUpdate, HealthView, PushOp, ServerDayView, ServerEntryView, SyncPullView, SyncPushView } from './types'
 
 export const API_HEADER = 'X-CalCalc-Api'
 
@@ -46,8 +36,46 @@ export interface ApiResponse<T> {
   data: T
 }
 
+const VERSION_RELOAD_KEY = 'calcalc.versionReloadAt'
+const VERSION_RELOAD_GAP_MS = 30_000
+const SKIP_WAITING_WAIT_MS = 3_000
+
+/**
+ * Reloads for a new API version. With a service worker the reload would get the cached bundle
+ * again, so a newer service worker that waits is told to take over first. A second mismatch within
+ * 30 s does not reload again: the page stays, the sync engine shows the error, and the "new version"
+ * banner offers the reload once the new service worker is ready. This keeps a reload loop out.
+ */
+export async function reloadForNewVersion(reload: () => void = () => window.location.reload()): Promise<void> {
+  try {
+    const last = Number(sessionStorage.getItem(VERSION_RELOAD_KEY) ?? 0)
+    if (Date.now() - last < VERSION_RELOAD_GAP_MS) {
+      return
+    }
+    sessionStorage.setItem(VERSION_RELOAD_KEY, String(Date.now()))
+  } catch {
+    // No session storage: reload anyway.
+  }
+  const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined)
+  if (registration) {
+    await registration.update().catch(() => undefined)
+    const waiting = registration.waiting
+    if (waiting) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, SKIP_WAITING_WAIT_MS)
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          clearTimeout(timer)
+          resolve()
+        }, { once: true })
+        waiting.postMessage({ type: 'SKIP_WAITING' })
+      })
+    }
+  }
+  reload()
+}
+
 /** Called on `409 { reload: true }`. Replaceable for tests. */
-let reloadPage: () => void = () => window.location.reload()
+let reloadPage: () => void = () => void reloadForNewVersion()
 
 export function setReloadHandler(handler: () => void): void {
   reloadPage = handler
@@ -149,45 +177,27 @@ function isProblem(data: unknown): boolean {
 
 const enc = encodeURIComponent
 
-// Foods
-export const searchFoods = async (q: string, limit = 20, signal?: AbortSignal): Promise<FoodSearchItem[]> =>
-  (await request<FoodSearchItem[]>('GET', `/api/foods?q=${enc(q)}&limit=${limit}`, undefined, signal)).data
-export const getFood = async (id: number, signal?: AbortSignal): Promise<FoodView> =>
-  (await request<FoodView>('GET', `/api/foods/${id}`, undefined, signal)).data
-export const createFood = async (input: FoodInput, signal?: AbortSignal): Promise<FoodView> =>
-  (await request<FoodView>('POST', '/api/foods', input, signal)).data
-export const updateFood = async (id: number, input: FoodInput, signal?: AbortSignal): Promise<FoodView> =>
-  (await request<FoodView>('PUT', `/api/foods/${id}`, input, signal)).data
-export const setFavorite = async (id: number, favorite: boolean, signal?: AbortSignal): Promise<void> => {
-  await request<null>(favorite ? 'POST' : 'DELETE', `/api/foods/${id}/favorite`, undefined, signal)
-}
-export const archiveFood = async (id: number, signal?: AbortSignal): Promise<void> => {
-  await request<null>('DELETE', `/api/foods/${id}`, undefined, signal)
-}
+// The screens read and write the device's copy (src/data/repo.ts), which the sync engine keeps in
+// step with the server. The app itself calls only these endpoints: sync, and for days older than
+// the device keeps, the day, entry update and entry delete endpoints (online only). The other food,
+// manufacturer and entry endpoints stay on the server for curl and tests.
 
-// Manufacturers
-export const searchManufacturers = async (q: string, signal?: AbortSignal): Promise<ManufacturerView[]> =>
-  (await request<ManufacturerView[]>('GET', `/api/manufacturers?q=${enc(q)}`, undefined, signal)).data
-/** Idempotent by normalised name: an existing manufacturer comes back with 200. */
-export const createManufacturer = async (name: string, signal?: AbortSignal): Promise<ManufacturerView> =>
-  (await request<ManufacturerView>('POST', '/api/manufacturers', { name }, signal)).data
-export const renameManufacturer = async (id: number, name: string, signal?: AbortSignal): Promise<ManufacturerView> =>
-  (await request<ManufacturerView>('PUT', `/api/manufacturers/${id}`, { name }, signal)).data
-export const archiveManufacturer = async (id: number, signal?: AbortSignal): Promise<void> => {
-  await request<null>('DELETE', `/api/manufacturers/${id}`, undefined, signal)
-}
-
-// Days and entries
-export const getDay = async (date: string, signal?: AbortSignal): Promise<DayView> =>
-  (await request<DayView>('GET', `/api/days/${enc(date)}`, undefined, signal)).data
-/** `201` for a new entry, `200` when an entry with this id already existed. */
-export const createEntry = (body: EntryCreate, signal?: AbortSignal): Promise<ApiResponse<EntryView>> =>
-  request<EntryView>('POST', '/api/entries', body, signal)
-export const updateEntry = async (id: string, body: EntryUpdate, signal?: AbortSignal): Promise<EntryView> =>
-  (await request<EntryView>('PUT', `/api/entries/${enc(id)}`, body, signal)).data
-export const deleteEntry = async (id: string, signal?: AbortSignal): Promise<void> => {
+/** A day from the server, for days older than the device keeps (see src/data/repo.ts). */
+export const getServerDay = async (date: string, signal?: AbortSignal): Promise<ServerDayView> =>
+  (await request<ServerDayView>('GET', `/api/days/${enc(date)}`, undefined, signal)).data
+/** Changes an entry of a day older than the device keeps, straight on the server (online only). */
+export const updateServerEntry = async (id: string, body: EntryUpdate, signal?: AbortSignal): Promise<ServerEntryView> =>
+  (await request<ServerEntryView>('PUT', `/api/entries/${enc(id)}`, body, signal)).data
+/** Deletes an entry of a day older than the device keeps, straight on the server (online only). */
+export const deleteServerEntry = async (id: string, signal?: AbortSignal): Promise<void> => {
   await request<null>('DELETE', `/api/entries/${enc(id)}`, undefined, signal)
 }
+
+// Sync
+export const pullSync = async (since: number, entriesFrom: string, limit: number, signal?: AbortSignal): Promise<SyncPullView> =>
+  (await request<SyncPullView>('GET', `/api/sync/pull?since=${since}&entriesFrom=${enc(entriesFrom)}&limit=${limit}`, undefined, signal)).data
+export const pushSync = async (ops: PushOp[], signal?: AbortSignal): Promise<SyncPushView> =>
+  (await request<SyncPushView>('POST', '/api/sync/push', { ops }, signal)).data
 
 // Health
 export const getHealth = async (signal?: AbortSignal): Promise<HealthView> =>

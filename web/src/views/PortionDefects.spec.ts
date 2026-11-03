@@ -25,8 +25,8 @@ const api = vi.hoisted(() => ({
   deleteEntry: vi.fn(),
 }))
 
-vi.mock('@/api/client', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@/api/client')>()
+vi.mock('@/data/repo', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/data/repo')>()
   return { ...original, ...api }
 })
 
@@ -36,13 +36,13 @@ let router: Router
 let wrapper: VueWrapper
 
 const SOUP: FoodSearchItem = {
-  id: 12, name: 'Soup', manufacturerId: null, manufacturerName: null, isFavorite: false,
+  id: '12', name: 'Soup', manufacturerId: null, manufacturerName: null, isFavorite: false,
   basis: 'PerPortion', kcal: 150, protein: 6, fat: 4, carbs: 20, standardPortionGrams: null, portions: [],
 }
 
 function entryView(overrides: Partial<EntryView> = {}): EntryView {
   return {
-    id: 'e1', date: DATE, foodId: 12, foodName: 'Soup', manufacturerName: null,
+    id: 'e1', date: DATE, foodId: '12', foodName: 'Soup', manufacturerName: null,
     grams: null, portionFraction: 1, kcal: 150, protein: 6, fat: 4, carbs: 20,
     kcalPerPortion: 150, proteinPerPortion: 6, fatPerPortion: 4, carbsPerPortion: 20,
     kcalPer100g: null, proteinPer100g: null, fatPer100g: null, carbsPer100g: null,
@@ -121,7 +121,7 @@ describe('portion defects: Add screen', () => {
     await flushPromises()
 
     expect(creates).toHaveLength(1)
-    expect(creates[0]).toMatchObject({ foodId: 12, grams: null, portionFraction: 1 })
+    expect(creates[0]).toMatchObject({ foodId: '12', grams: null, portionFraction: 1 })
     expect(wrapper.text()).not.toContain('Enter a number of grams.')
   })
 
@@ -210,7 +210,7 @@ describe('portion defects: amount panel and texts', () => {
 
   // Defect 7
   it('turns a named portion into a fraction for a per-portion food with a weight, and hides it without one', async () => {
-    const food: AmountFood = { ...noodles, standardPortionGrams: 300, portions: [{ id: 1, name: 'bowl', grams: 450 }] }
+    const food: AmountFood = { ...noodles, standardPortionGrams: 300, portions: [{ id: '1', name: 'bowl', grams: 450 }] }
     const updates: AmountValue[] = []
     const panel = mount(AmountPanel, {
       props: { food, modelValue: { gramsText: '', fraction: 1 }, autofocus: false, 'onUpdate:modelValue': (v: AmountValue) => updates.push(v) },
@@ -221,7 +221,7 @@ describe('portion defects: amount panel and texts', () => {
     panel.unmount()
 
     const bare = mount(AmountPanel, {
-      props: { food: { ...noodles, portions: [{ id: 1, name: 'bowl', grams: 450 }] }, modelValue: { gramsText: '', fraction: 1 }, autofocus: false },
+      props: { food: { ...noodles, portions: [{ id: '1', name: 'bowl', grams: 450 }] }, modelValue: { gramsText: '', fraction: 1 }, autofocus: false },
     })
     await flushPromises()
     expect(bare.find('[data-test="portion-bowl"]').exists()).toBe(false)
@@ -344,7 +344,7 @@ describe('portion defects: round 3', () => {
     const updates: AmountValue[] = []
     const panel = mount(AmountPanel, {
       props: {
-        food: { name: 'Pot', manufacturerName: null, basis: 'PerPortion', kcal: 3000, protein: 0, fat: 0, carbs: 0, standardPortionGrams: 3000, portions: [{ id: 1, name: 'spoon', grams: 100 }] },
+        food: { name: 'Pot', manufacturerName: null, basis: 'PerPortion', kcal: 3000, protein: 0, fat: 0, carbs: 0, standardPortionGrams: 3000, portions: [{ id: '1', name: 'spoon', grams: 100 }] },
         modelValue: { gramsText: '', fraction: 1 },
         autofocus: false,
         'onUpdate:modelValue': (v: AmountValue) => updates.push(v),

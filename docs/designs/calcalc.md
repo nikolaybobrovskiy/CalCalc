@@ -449,10 +449,21 @@ The server side:
     `manufacturer.name`.
 *   **Older endpoints.** They keep working, write the same change tracking,
     and delete entries as tombstones. Once the device reads and writes through
-    sync (O2), only `GET /api/days/{date}` (older days, online),
+    sync (O2), only `GET /api/days/{date}` and `PUT`/`DELETE
+    /api/entries/{id}` (days before the device's window, online),
     `GET /api/health` and, in stage 2, `POST /api/recognitions` are still
-    needed by the app; the food, manufacturer and entry endpoints stay for
+    needed by the app; the other food, manufacturer and entry endpoints stay for
     curl and tests.
+*   **Days before the device's window** (device side, O2). The device
+    stores only the entries of its 30-day window. An older day loads from
+    the server (`GET /api/days/{date}`) each time it is shown and is never
+    written to the device's store; offline it shows "Not available
+    offline". Editing, deleting or moving an entry of such a day needs a
+    connection: it goes straight to the server through
+    `PUT /api/entries/{id}` or `DELETE /api/entries/{id}`, with the usual
+    save states, and is not queued in the outbox. Offline it is refused
+    with a message that says so. When the edit moves the entry into the
+    window, the sync that follows brings it into the device's store.
 
 ### Front-end screens
 

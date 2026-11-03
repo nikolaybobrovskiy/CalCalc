@@ -3,7 +3,7 @@ import type { FoodInput, FoodSource, FoodView, ManufacturerView, NutritionBasis 
 import { formatAmount, parseNumber } from './nutrition'
 
 export interface PortionDraft {
-  id: number | null
+  id: string | null
   name: string
   gramsText: string
 }

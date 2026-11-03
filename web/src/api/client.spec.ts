@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { API_HEADER, ApiError, createEntry, getDay, parseProblem, setReloadHandler } from './client'
+import { API_HEADER, ApiError, getServerDay, parseProblem, pushSync, reloadForNewVersion, setReloadHandler } from './client'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -15,7 +15,7 @@ describe('client', () => {
     const fetchMock = vi.fn(async () => jsonResponse(200, { date: '2026-11-01', totals: { kcal: 0, protein: 0, fat: 0, carbs: 0 }, entries: [] }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await getDay('2026-11-01')
+    await getServerDay('2026-11-01')
 
     const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
     expect((init.headers as Record<string, string>)[API_HEADER]).toBe(String(__API_VERSION__))
@@ -26,11 +26,44 @@ describe('client', () => {
     const reload = vi.fn()
     setReloadHandler(reload)
 
-    const error = await createEntry({ id: 'x', date: '2026-11-01', foodId: 1, newFood: null, grams: 100, portionFraction: null }).catch((e: unknown) => e)
+    const error = await pushSync([]).catch((e: unknown) => e)
 
     expect(reload).toHaveBeenCalledTimes(1)
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).kind).toBe('reload')
+  })
+
+  describe('reload for a new version', () => {
+    afterEach(() => sessionStorage.clear())
+
+    it('lets a waiting service worker take over first, then reloads', async () => {
+      const listeners: (() => void)[] = []
+      const waiting = { postMessage: vi.fn(() => listeners.forEach((l) => l())) }
+      const registration = { update: vi.fn(async () => undefined), waiting }
+      vi.stubGlobal('navigator', {
+        serviceWorker: {
+          getRegistration: async () => registration,
+          addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+        },
+      })
+      const reload = vi.fn()
+
+      await reloadForNewVersion(reload)
+
+      expect(registration.update).toHaveBeenCalled()
+      expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' })
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not reload again within 30 s, so a cached old bundle can not loop', async () => {
+      vi.stubGlobal('navigator', {})
+      const reload = vi.fn()
+
+      await reloadForNewVersion(reload)
+      await reloadForNewVersion(reload)
+
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('does not reload on another 409', async () => {
@@ -38,7 +71,7 @@ describe('client', () => {
     const reload = vi.fn()
     setReloadHandler(reload)
 
-    const error = (await getDay('2026-11-01').catch((e: unknown) => e)) as ApiError
+    const error = (await getServerDay('2026-11-01').catch((e: unknown) => e)) as ApiError
 
     expect(reload).not.toHaveBeenCalled()
     expect(error.kind).toBe('server')
@@ -53,7 +86,7 @@ describe('client', () => {
       errors: { 'newFood.kcal': ['At most 950 kcal per 100 g.'], grams: ['Must be more than 0 and at most 5000 g.'] },
     })))
 
-    const error = (await createEntry({ id: 'x', date: '2026-11-01', foodId: null, newFood: null, grams: 0, portionFraction: null }).catch((e: unknown) => e)) as ApiError
+    const error = (await pushSync([]).catch((e: unknown) => e)) as ApiError
 
     expect(error.kind).toBe('validation')
     expect(error.status).toBe(400)
@@ -69,7 +102,7 @@ describe('client', () => {
   it('reports a network failure as unreachable, not as a server error', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
 
-    const error = (await getDay('2026-11-01').catch((e: unknown) => e)) as ApiError
+    const error = (await getServerDay('2026-11-01').catch((e: unknown) => e)) as ApiError
 
     expect(error.kind).toBe('unreachable')
   })
@@ -77,7 +110,7 @@ describe('client', () => {
   it('reports a server error as server', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(500, { title: 'An error occurred while processing your request.', status: 500, category: 'server_error' })))
 
-    const error = (await getDay('2026-11-01').catch((e: unknown) => e)) as ApiError
+    const error = (await getServerDay('2026-11-01').catch((e: unknown) => e)) as ApiError
 
     expect(error.kind).toBe('server')
     expect(error.status).toBe(500)

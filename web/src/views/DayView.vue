@@ -5,7 +5,8 @@ import DateSwitcher from '@/components/DateSwitcher.vue'
 import Totals from '@/components/Totals.vue'
 import EntryList from '@/components/EntryList.vue'
 import SplitAddButton from '@/components/SplitAddButton.vue'
-import { deleteEntry, ApiError } from '@/api/client'
+import { ApiError } from '@/api/client'
+import { deleteEntry } from '@/data/repo'
 import type { EntryView } from '@/api/types'
 import { useDay } from '@/composables/useDay'
 import { useToasts } from '@/composables/useToasts'
@@ -57,7 +58,8 @@ async function remove(entry: EntryView): Promise<void> {
     </div>
 
     <p v-if="error" class="error-text">
-      {{ error.kind === 'unreachable' ? 'Server unreachable.' : error.message }}
+      <!-- A day in the window comes from this device; an older one offline says "Not available offline". -->
+      {{ error.message }}
       <button type="button" class="btn btn-small" @click="refresh">Retry</button>
     </p>
     <p v-else-if="loading && !day" class="muted">Loading…</p>

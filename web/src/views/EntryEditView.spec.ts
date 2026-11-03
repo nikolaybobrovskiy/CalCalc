@@ -17,20 +17,20 @@ const api = vi.hoisted(() => ({
   deleteEntry: vi.fn(),
 }))
 
-vi.mock('@/api/client', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@/api/client')>()
+vi.mock('@/data/repo', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/data/repo')>()
   return { ...original, ...api }
 })
 
 const DATE = '2026-10-28'
 
 const entry: EntryView = {
-  id: 'e1', date: DATE, foodId: 12, foodName: 'Yogurt', manufacturerName: null,
+  id: 'e1', date: DATE, foodId: '12', foodName: 'Yogurt', manufacturerName: null,
   grams: 100, portionFraction: null, kcal: 60, protein: 5, fat: 3.2, carbs: 4, kcalPerPortion: null, proteinPerPortion: null, fatPerPortion: null, carbsPerPortion: null, kcalPer100g: null, proteinPer100g: null, fatPer100g: null, carbsPer100g: null,
 }
 
 const food: FoodView = {
-  id: 12, name: 'Yogurt', manufacturerId: null, manufacturerName: null, isFavorite: false,
+  id: '12', name: 'Yogurt', manufacturerId: null, manufacturerName: null, isFavorite: false,
   basis: 'Per100g', kcal: 60, protein: 5, fat: 3.2, carbs: 4, standardPortionGrams: null, portions: [],
   source: 'Manual', isArchived: false,
 }

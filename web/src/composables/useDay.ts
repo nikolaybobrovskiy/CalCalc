@@ -1,5 +1,7 @@
 import { isRef, ref, shallowRef, watch, type Ref } from 'vue'
-import { ApiError, getDay } from '@/api/client'
+import { ApiError } from '@/api/client'
+import { dataVersion } from '@/data/changes'
+import { getDay } from '@/data/repo'
 import type { DayView } from '@/api/types'
 
 /** Loads a day (entries and totals) in one request and reloads it when the date changes. */
@@ -38,6 +40,9 @@ export function useDay(date: Ref<string> | string, load: (date: string, signal: 
     day.value = null
     void refresh()
   }, { immediate: true })
+
+  // A local write or a sync changed the device's copy: show the day as it is now.
+  watch(dataVersion, () => void refresh())
 
   return { day, loading, error, refresh }
 }

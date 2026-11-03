@@ -11,7 +11,7 @@ const text = computed(() => {
     case 'saving':
       return 'Saving…'
     case 'saved':
-      return 'Saved'
+      return 'Saved on this device'
     case 'failed':
       return props.error?.kind === 'validation' ? 'Not saved: check the highlighted fields.' : `Not saved: ${props.error?.message ?? 'error'}`
     case 'uncertain':

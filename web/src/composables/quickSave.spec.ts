@@ -50,7 +50,7 @@ describe('quick entry save', () => {
   it('sees different values, a different date and a food entry', () => {
     expect(entryDiffers(entry({ kcal: 600, note: 'Lunch', fat: 0 }), form).amount).toBe(true)
     expect(entryDiffers(entry({ date: '2026-11-01', note: 'Lunch', fat: 0 }), form).date).toBe(true)
-    expect(entryDiffers(entry({ kind: 'Food', foodId: 3 }), form).food).toBe(true)
+    expect(entryDiffers(entry({ kind: 'Food', foodId: '3' }), form).food).toBe(true)
   })
 
   it('follows a 200 answer whose values differ with a PUT of the current values', async () => {
