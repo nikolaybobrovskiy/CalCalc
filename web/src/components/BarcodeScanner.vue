@@ -57,7 +57,7 @@ function cameraMessage(error: unknown): { message: string; canRetry: boolean } {
     case 'NotReadableError':
       return { message: MESSAGES.inUse, canRetry: true }
     default:
-      return { message: MESSAGES.noCamera, canRetry: true }
+      return { message: MESSAGES.cameraFailed, canRetry: true }
   }
 }
 

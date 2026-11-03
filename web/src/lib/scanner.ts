@@ -16,6 +16,8 @@ export const SCANNER_MESSAGES = {
   denied: 'Camera access is off. Allow it for this site in the browser settings (on iPhone: Settings → Apps → Safari → Camera), or use a photo.',
   noCamera: 'No camera found.',
   inUse: 'The camera is in use by another app.',
+  /** Any other camera error, which the design's table does not name. */
+  cameraFailed: 'The camera could not be started.',
   insecure: 'The live camera needs the HTTPS address. Use a photo instead.',
   readerFailed: 'The scanner could not load. Type the barcode instead.',
   noBarcodeInPhoto: 'No barcode found in the photo. Try again closer, or type it.',

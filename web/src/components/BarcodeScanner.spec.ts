@@ -59,6 +59,8 @@ describe('BarcodeScanner', () => {
     ['NotFoundError', SCANNER_MESSAGES.noCamera],
     ['OverconstrainedError', SCANNER_MESSAGES.noCamera],
     ['NotReadableError', SCANNER_MESSAGES.inUse],
+    ['AbortError', SCANNER_MESSAGES.cameraFailed],
+    ['SomethingNewError', SCANNER_MESSAGES.cameraFailed],
   ])('shows the message for %s with "Use a photo", "Type it instead" and "Try again"', async (name, message) => {
     const wrapper = mountScanner(cameraError(name))
     await flushPromises()
