@@ -3,12 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ManufacturerPicker from './ManufacturerPicker.vue'
 import BarcodeButton from './BarcodeButton.vue'
 import CameraButton from './CameraButton.vue'
-import { recognize } from '@/api/client'
+import { estimateByName, recognize } from '@/api/client'
 import { findManufacturerByName } from '@/data/repo'
 import { resizeImage } from '@/lib/imageResize'
-import { recognitionMessage } from '@/lib/recognition'
+import { estimateMessage, recognitionMessage } from '@/lib/recognition'
 import type { FoodDraft } from '@/lib/foodDraft'
-import type { NutritionBasis, OpenFoodFactsLookup } from '@/api/types'
+import type { NutritionBasis, OpenFoodFactsLookup, RecognitionProposal } from '@/api/types'
 import { formatAmount, formatFraction, parseNumber, portionLabel } from '@/lib/nutrition'
 
 const draft = defineModel<FoodDraft>({ required: true })
@@ -34,7 +34,7 @@ const emit = defineEmits<{
   save: []
   /** True while the manufacturer picker is creating one or holds text that is not a chosen manufacturer. */
   blocked: [blocked: boolean]
-  /** The form's values were filled from a label photo (the parent drops its Open Food Facts marks). */
+  /** The form's values were filled from a label photo or a name estimate (the parent drops its Open Food Facts marks). */
   photoFilled: []
 }>()
 
@@ -106,6 +106,24 @@ let photoController: AbortController | null = null
 /** A save runs or the screen was left: no photo is read and a late answer is dropped. */
 const photoBlocked = computed(() => props.lockFood || props.busy)
 
+// ---- nutrition values by food name (design item 75) -----------------------------------------
+
+const NAME_LABEL = 'Get nutrition values by food name'
+
+const nameReading = ref(false)
+const nameError = ref<string | null>(null)
+/** The fields the last estimate filled: each shows an "AI estimate" mark until the next fill. */
+const estimated = ref<Set<string>>(new Set())
+let nameController: AbortController | null = null
+const nameEmpty = computed(() => draft.value.name.trim() === '')
+
+/** Stops a running estimate; its answer is then dropped. */
+function cancelName(): void {
+  nameController?.abort()
+  nameController = null
+  nameReading.value = false
+}
+
 /** Stops a running recognition; its answer is then dropped. */
 function cancelPhoto(): void {
   photoController?.abort()
@@ -113,13 +131,63 @@ function cancelPhoto(): void {
   photoReading.value = false
 }
 
+/** Opening the camera stops a running read of either kind: only one answer may fill the form. */
+function onPhotoStart(): void {
+  cancelPhoto()
+  cancelName()
+}
+
 /** The label's number as printed; a value the label did not give keeps the field as it is. */
 function fill(current: string, value: number | null): string {
   return value == null ? current : String(value)
 }
 
+/**
+ * Puts a proposal's values into the form (item 74's rules, shared by the photo and the name
+ * estimate): basis, kcal, macros and portion weight; the name and manufacturer only when empty;
+ * the barcode is not touched. Returns false when the answer is dropped (cancelled meanwhile).
+ */
+async function applyProposal(proposal: RecognitionProposal, controller: AbortController): Promise<boolean> {
+  // The server's manufacturerId and candidates use its own keys; the device matches by name.
+  const printed = proposal.manufacturer?.trim() ?? ''
+  const takeManufacturer = printed !== '' && !draft.value.manufacturer && !manufacturerUnresolved.value
+  const manufacturer = takeManufacturer ? await findManufacturerByName(printed) : null
+  // Another tap, leaving the screen or a save that started meanwhile drops the answer.
+  if (controller.signal.aborted || photoBlocked.value) {
+    return false
+  }
+  const d = draft.value
+  if (proposal.basis) {
+    d.basis = proposal.basis
+  }
+  d.kcal = fill(d.kcal, proposal.kcal)
+  d.protein = fill(d.protein, proposal.protein)
+  d.fat = fill(d.fat, proposal.fat)
+  d.carbs = fill(d.carbs, proposal.carbs)
+  // A per-portion answer without a weight clears an old weight, which may not fit the new values.
+  d.standardPortionGrams = proposal.basis === 'PerPortion' && proposal.portionGrams == null
+    ? ''
+    : fill(d.standardPortionGrams, proposal.portionGrams)
+  if (d.name.trim() === '' && proposal.name?.trim()) {
+    d.name = proposal.name.trim()
+  }
+  // The user may have picked or typed a manufacturer while the match was looked up.
+  if (takeManufacturer && !d.manufacturer && !manufacturerUnresolved.value) {
+    if (manufacturer) {
+      d.manufacturer = manufacturer
+    } else {
+      photoManufacturerText.value = printed
+      pickerKey.value++
+    }
+  }
+  emit('photoFilled')
+  void nextTick(() => document.getElementById('food-kcal')?.focus())
+  return true
+}
+
 async function onPhoto(file: File): Promise<void> {
   cancelPhoto()
+  cancelName()
   if (photoBlocked.value) {
     return
   }
@@ -127,44 +195,17 @@ async function onPhoto(file: File): Promise<void> {
   photoController = controller
   photoReading.value = true
   photoError.value = null
+  nameError.value = null
   try {
     const image = await resizeImage(file)
     if (controller.signal.aborted) {
       return
     }
     const { proposal } = await recognize(image, controller.signal)
-    // The server's manufacturerId and candidates use its own keys; the device matches by name.
-    const printed = proposal.manufacturer?.trim() ?? ''
-    const takeManufacturer = printed !== '' && !draft.value.manufacturer && !manufacturerUnresolved.value
-    const manufacturer = takeManufacturer ? await findManufacturerByName(printed) : null
-    // Another tap, leaving the screen or a save that started meanwhile drops the answer.
-    if (controller.signal.aborted || photoBlocked.value) {
-      return
+    if (await applyProposal(proposal, controller)) {
+      photoFilled.value = true
+      estimated.value = new Set()
     }
-    const d = draft.value
-    if (proposal.basis) {
-      d.basis = proposal.basis
-    }
-    d.kcal = fill(d.kcal, proposal.kcal)
-    d.protein = fill(d.protein, proposal.protein)
-    d.fat = fill(d.fat, proposal.fat)
-    d.carbs = fill(d.carbs, proposal.carbs)
-    d.standardPortionGrams = fill(d.standardPortionGrams, proposal.portionGrams)
-    if (d.name.trim() === '' && proposal.name?.trim()) {
-      d.name = proposal.name.trim()
-    }
-    // The user may have picked or typed a manufacturer while the match was looked up.
-    if (takeManufacturer && !d.manufacturer && !manufacturerUnresolved.value) {
-      if (manufacturer) {
-        d.manufacturer = manufacturer
-      } else {
-        photoManufacturerText.value = printed
-        pickerKey.value++
-      }
-    }
-    photoFilled.value = true
-    emit('photoFilled')
-    void nextTick(() => document.getElementById('food-kcal')?.focus())
   } catch (e) {
     if (!controller.signal.aborted) {
       photoError.value = recognitionMessage(e)
@@ -177,15 +218,65 @@ async function onPhoto(file: File): Promise<void> {
   }
 }
 
-// Leaving the screen locks the form, and a save makes it busy: a running recognition stops there.
+/** The by-name button: a second tap while it runs cancels; otherwise asks for an estimate. */
+async function onEstimate(): Promise<void> {
+  if (nameReading.value) {
+    cancelName()
+    return
+  }
+  cancelPhoto()
+  if (photoBlocked.value || nameEmpty.value) {
+    return
+  }
+  const controller = new AbortController()
+  nameController = controller
+  nameReading.value = true
+  nameError.value = null
+  photoError.value = null
+  try {
+    const d = draft.value
+    const { proposal } = await estimateByName({ name: d.name.trim(), manufacturer: d.manufacturer?.name ?? null, composition: null }, controller.signal)
+    if (controller.signal.aborted) {
+      return
+    }
+    if (await applyProposal(proposal, controller)) {
+      const keys = new Set<string>()
+      if (proposal.basis) {
+        keys.add('basis')
+      }
+      for (const [key, value] of [['kcal', proposal.kcal], ['protein', proposal.protein], ['fat', proposal.fat], ['carbs', proposal.carbs], ['portion', proposal.portionGrams]] as const) {
+        if (value != null) {
+          keys.add(key)
+        }
+      }
+      estimated.value = keys
+      // An estimate is not read from a label: the food's source says so.
+      draft.value.source = 'Estimate'
+      photoFilled.value = false
+    }
+  } catch (e) {
+    if (!controller.signal.aborted) {
+      nameError.value = estimateMessage(e)
+    }
+  } finally {
+    if (nameController === controller) {
+      nameController = null
+      nameReading.value = false
+    }
+  }
+}
+
+// Leaving the screen locks the form, and a save makes it busy: a running request stops there.
 watch(photoBlocked, (locked) => {
   if (locked) {
     cancelPhoto()
+    cancelName()
   }
 })
 
 onBeforeUnmount(() => {
   cancelPhoto()
+  cancelName()
   window.removeEventListener('online', onOnlineChange)
   window.removeEventListener('offline', onOnlineChange)
 })
@@ -291,6 +382,7 @@ const NUTRIENTS = [
       <template v-if="offUnitNote"><br />{{ offUnitNote }}</template>
     </p>
     <p v-if="photoFilled" class="off-note" data-test="photo-note">From the label photo: check the values, then save.</p>
+    <p v-if="estimated.size" class="off-note" data-test="estimate-note">AI estimate from the name: check the values, then save.</p>
     <fieldset class="food-fields" :disabled="lockFood">
       <div class="field">
         <label for="food-name">Name</label>
@@ -334,6 +426,7 @@ const NUTRIENTS = [
 
       <div class="field">
         <span class="label">Values are</span>
+        <span v-if="estimated.has('basis')" class="muted small" data-test="estimated-basis">AI estimate</span>
         <div class="row basis">
           <div class="row" role="radiogroup">
             <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'Per100g'" :class="{ active: draft.basis === 'Per100g' }" data-test="basis-per100g" @click="setBasis('Per100g')">
@@ -344,12 +437,25 @@ const NUTRIENTS = [
             </button>
           </div>
           <span v-if="recognitionEnabled" class="photo" data-test="photo-fill">
-            <CameraButton :enabled="true" :label="PHOTO_LABEL" :disabled="photoBlocked || (!online && !photoReading)" @start="cancelPhoto" @photo="onPhoto" />
+            <button
+              type="button"
+              class="btn btn-icon"
+              :aria-label="NAME_LABEL"
+              :title="NAME_LABEL"
+              :aria-pressed="nameReading"
+              :disabled="photoBlocked || (!nameReading && (nameEmpty || !online))"
+              data-test="name-estimate-button"
+              @click="onEstimate"
+            >✨</button>
+            <CameraButton :enabled="true" :label="PHOTO_LABEL" :disabled="photoBlocked || (!online && !photoReading)" @start="onPhotoStart" @photo="onPhoto" />
           </span>
         </div>
         <span v-if="recognitionEnabled && !online" class="muted small" data-test="photo-offline">Reading a label photo needs a connection.</span>
+        <span v-else-if="recognitionEnabled && nameEmpty" class="muted small" data-test="name-empty">Enter the food name to estimate its values.</span>
         <span v-if="photoReading" class="muted small" data-test="photo-reading">Reading the label… Tap the camera again to cancel.</span>
+        <span v-if="nameReading" class="muted small" data-test="name-reading">Estimating by name… Tap ✨ again to cancel.</span>
         <span v-if="photoError" class="field-error" data-test="photo-error">{{ photoError }}</span>
+        <span v-if="nameError" class="field-error" data-test="name-error">{{ nameError }}</span>
         <span v-for="m in err('basis')" :key="m" class="field-error">{{ m }}</span>
       </div>
 
@@ -368,6 +474,7 @@ const NUTRIENTS = [
           />
           <span v-if="n.key === 'kcal' && openFoodFacts?.kcalFromKj && !notInOff('kcal')" class="muted small" data-test="off-kcal-from-kj">worked out from kJ</span>
           <span v-if="notInOff(n.key)" class="muted small" :data-test="`off-missing-${n.key}`">not in Open Food Facts</span>
+          <span v-if="estimated.has(n.key)" class="muted small" :data-test="`estimated-${n.key}`">AI estimate</span>
           <span v-for="m in err(n.key)" :key="m" class="field-error">{{ m }}</span>
         </div>
       </div>
@@ -375,6 +482,7 @@ const NUTRIENTS = [
       <div class="field">
         <label for="food-portion">Standard portion, g (optional)</label>
         <input id="food-portion" v-model="draft.standardPortionGrams" class="input" :class="{ invalid: err('standardPortionGrams').length }" type="text" inputmode="decimal" autocomplete="off" data-test="food-portion" />
+        <span v-if="estimated.has('portion')" class="muted small" data-test="estimated-portion">AI estimate</span>
         <span v-for="m in err('standardPortionGrams')" :key="m" class="field-error">{{ m }}</span>
       </div>
 
@@ -494,6 +602,11 @@ const NUTRIENTS = [
 .basis {
   flex-wrap: nowrap;
   justify-content: space-between;
+}
+
+.photo {
+  display: flex;
+  gap: var(--space-2);
 }
 
 .small {

@@ -180,10 +180,10 @@ line has the same category with the correlation id and duration:
 | `unreachable` | 502 | Hermes could not be reached; check that it runs and `BaseUrl` |
 | `upstream_error` | 502 | Hermes answered with an error; a 401 (wrong key) is logged as an authentication problem |
 | `invalid_response` | 502 | Hermes answered, but not with one complete JSON label reading (or values out of range) |
-| `busy` | 429 | Another photo is being read; wait for it to finish |
+| `busy` | 429 | Another photo or estimate by name is running; wait for it to finish |
 | `image_too_large` | 413 | The photo is over `MaxImageBytes` |
 | `unsupported_image` | 415 | Not a JPEG, PNG or WebP image |
-| `bad_request` | 400 | The upload was not a multipart form with the field `image` |
+| `bad_request` | 400 | The upload was not a multipart form with the field `image` (for an estimate by name: no name, or a value too long) |
 | `recognition_disabled` | 404 | The Hermes settings are not complete |
 
 "Photo can't be used" comes from the app itself: the photo could not be opened, or
@@ -192,6 +192,22 @@ stayed over 2 MB after shrinking, so it was not sent.
 The app finds matching foods on the device, by the label's name and manufacturer, so
 it also sees foods that are not synced yet. The server's own answer lists its matches
 too (for curl and tests); the app does not use them.
+
+### Values by food name
+
+The food form (food editor and the new-food form) has two buttons next to "per 100 g /
+per portion" when label photos are on: the camera ("Get nutrition values from photo")
+and ✨ ("Get nutrition values by food name"). The ✨ button sends the typed name and the
+chosen manufacturer to `POST /api/recognitions/by-name`, and Hermes estimates typical
+values with no photo (as sold in Russia for a Russian name; per 100 g, or per portion
+for a dish eaten whole). It uses the same Hermes settings, the same one-at-a-time limit
+as label photos (`429 busy` while a photo or another estimate runs) and the same error
+categories above; a name too vague to estimate (for example "food") gives `unreadable`
+with a reason, and a missing or too long name gives `400 bad_request`. The button is
+disabled while the name is empty or the phone is offline. The filled values are marked
+"AI estimate" and the food's source becomes `Estimate`; nothing is saved until you
+check them and save. The server writes nothing, and its log line has only the
+correlation id, duration and outcome, never the name.
 
 ## Barcodes and Open Food Facts
 

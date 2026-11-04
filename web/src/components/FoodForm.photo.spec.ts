@@ -107,6 +107,16 @@ describe('FoodForm photo button', () => {
     expect(repo.findManufacturerByName).not.toHaveBeenCalled()
   })
 
+  it('clears an old portion weight when the label gives per-portion values without one', async () => {
+    api.recognize.mockResolvedValue(answer(CURRY))
+    mountForm({ ...emptyDraft('Curry from Grow Food'), kcal: '150', standardPortionGrams: '300' })
+
+    await takePhoto(wrapper!)
+
+    expect(draft.value).toMatchObject({ basis: 'PerPortion', kcal: '520', standardPortionGrams: '' })
+    expect(value('portion')).toBe('')
+  })
+
   it('offers to create a manufacturer the device does not know', async () => {
     api.recognize.mockResolvedValue(answer(YOGURT))
     mountForm(emptyDraft(''))

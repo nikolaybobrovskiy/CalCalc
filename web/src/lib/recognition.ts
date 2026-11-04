@@ -74,3 +74,14 @@ export function recognitionMessage(e: unknown): string {
   }
   return 'The label could not be read.'
 }
+
+/** The message for a failed estimate by name (design item 75), shown under the basis row. */
+export function estimateMessage(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.kind === 'unreachable') {
+      return 'Server unreachable.'
+    }
+    return e.reason ? `${e.message} ${e.reason}` : e.message
+  }
+  return 'The values could not be estimated.'
+}

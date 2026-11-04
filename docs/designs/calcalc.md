@@ -327,6 +327,7 @@ PWA reloads instead of writing data in an old shape.
 | `GET /api/sync/pull?since=&entriesFrom=&limit=` | changes after a cursor (see Offline sync) |
 | `POST /api/sync/push` | a batch of device operations (see Offline sync) |
 | `POST /api/recognitions` | stage 2: multipart image → proposal + candidate matches |
+| `POST /api/recognitions/by-name` | JSON `name` (+ optional `manufacturer`, `composition`) → estimated proposal (item 75) |
 | `GET /api/barcodes/{barcode}/openfoodfacts` | barcodes: look up one product in Open Food Facts → proposal; nothing written |
 | `GET /api/health` | app and database status |
 | `GET /api/health/hermes` | Hermes reachability (stage 2) |
@@ -2238,7 +2239,10 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     photo needs a connection." while the browser is offline.
     On success the form's basis, kcal, protein, fat, carbs and standard
     portion weight take the label's values (a value the label did not give
-    keeps the field); the name and manufacturer are filled only when empty
+    keeps the field, except that a per-portion answer without a weight
+    clears the standard portion weight, which may not fit the new values;
+    user decision 2026-11-04, added with item 75); the name and
+    manufacturer are filled only when empty
     (the food has no composition field, so composition is not used); the
     barcode and source are not touched. The server's `manufacturerId` and
     `candidates` are ignored: the manufacturer is matched on the device by
@@ -2256,6 +2260,64 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     hidden when off, offline state, cancel by a second tap, and a late
     answer dropped after leaving the food editor.
 
+### Target Files to Create/Modify — Nutrition values by food name (P2)
+
+##### 75. `src/CalCalc.Server/Features/Recognition/RecognitionEndpoints.cs`, `HermesClient.cs`, `web/src/components/FoodForm.vue`, `web/src/api/client.ts`, `web/src/api/types.ts`, `web/src/lib/recognition.ts`, `web/src/components/FoodForm.photo.spec.ts` (Modify); `src/CalCalc.Server/Features/Recognition/EstimatePrompt.cs`, `tests/CalCalc.Server.Tests/EstimateByNameEndpointTests.cs`, `web/src/components/FoodForm.estimate.spec.ts` (Create)
+
+*   **Type / Scope**: Server endpoint and client action; no schema change.
+*   **Server**: `POST /api/recognitions/by-name` takes JSON `{ "name",
+    "manufacturer"?, "composition"? }` and answers `{ correlationId, proposal }`
+    (no candidates). It reuses `HermesClient` (same provider, model, effort
+    and timeout, a text-only chat completion), the one-at-a-time
+    `RecognitionGate` shared with label photos, the failure categories and
+    status map of item 50 and `ProposalValidator` with the same proposal
+    grammar. Order of checks: feature off → `404 recognition_disabled`; a
+    body that is not a JSON object, a name empty after trimming or longer
+    than 200 characters, a manufacturer over 200 or a composition over 2000
+    characters → `400 bad_request`; busy → `429 busy`; then Hermes
+    (`504 timeout`, `502 unreachable` / `upstream_error` /
+    `invalid_response`, `422 unreadable` with `reason`). The system message
+    (`EstimatePrompt`) asks for typical values of the food, as sold in Russia
+    when the name is Russian, preferably per 100 g; a dish or item normally
+    eaten whole (a named ready meal, a bar) may be answered `PerPortion` with
+    a typical portion weight; a name too vague to estimate (for example
+    "food") is answered `unreadable` with a reason. The typed values go only
+    in the user message, as a JSON object, and the system message says they
+    are data, not instructions. Nothing is written to the database; the log
+    line holds only the correlation id, duration and outcome, never the name.
+*   **Client**: `FoodForm` gets a second icon button ✨ "Get nutrition values
+    by food name" (accessible name and tooltip) next to the item 74 camera
+    button, wherever the form is used. It shows only when
+    `recognitionEnabled` is true; it is disabled while the name is empty
+    (hint "Enter the food name to estimate its values.") and while offline
+    (the photo button's offline note). It sends the trimmed name and the
+    chosen manufacturer's name (composition is null: the food has no such
+    field). On success the values are filled by item 74's rules (basis, kcal,
+    protein, fat, carbs and standard portion weight; name and manufacturer
+    only when empty; barcode untouched; a per-portion answer without a
+    weight clears the standard portion weight, as for the photo); the
+    filled fields, the basis included, get an "AI
+    estimate" mark, the note "AI estimate from the name: check the values,
+    then save." shows, the food's `source` becomes `Estimate` (an existing
+    value; no new value or migration), the add screen drops its Open Food
+    Facts marks and focus goes to Kcal. Nothing is saved until Save. Errors,
+    including the unreadable reason, show under the basis row. A running
+    estimate is cancelled by a second tap, by opening the camera, or by
+    leaving the screen or a save starting; starting an estimate cancels a
+    running photo read. A late answer is dropped.
+*   **Tests**: server (fake Hermes handler): per-100 g and per-portion
+    estimates, vague name → 422 with reason, empty or missing name and a
+    body that is not JSON → 400, a long name → 400, busy → 429, Hermes timeout
+    → `timeout`, a non-proposal answer → `invalid_response`, the name only
+    inside the user message, feature off → 404, and no database write in any
+    case. Client: fills fields with marks and source, per-portion fill,
+    an old portion weight cleared by a per-portion answer without a weight
+    (for both the estimate and the photo),
+    disabled with an empty name, hidden when recognition is off, disabled
+    offline, the unreadable reason, a second tap cancels and the late answer
+    is dropped, a lock drops the late answer, and the photo and the estimate
+    cancel each other.
+
 ### Verification Plan
 
 *   **Compilation/Build**: `dotnet build CalCalc.slnx` (warnings as errors);
@@ -2267,7 +2329,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     the build; `npm run lint`.
 *   **Test Coverage Requirement**: Every case listed in items 29–32
     (including `ValidationTests` and `StartupBackupTests`), 45, 52, 59, 61, 63,
-    68 and 73
+    68, 73 and 75
     present and passing; no numeric coverage target.
 *   **Manual / E2E**: Run the published build locally; on the phone (via the
     user's chosen access path) and in a desktop browser walk CUJ 1–5 (stage 1)

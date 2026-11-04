@@ -505,6 +505,10 @@ public sealed class RecognitionDisabledTests
         var hermesHealth = await Api.GetJsonAsync(client, "/api/health/hermes");
         using var form = new MultipartFormDataContent { { new ByteArrayContent([0xFF, 0xD8, 0xFF, 0xE0, 1, 2]), "image", "label.jpg" } };
         using var response = await client.PostAsync(new Uri("/api/recognitions", UriKind.Relative), form);
+        using var byName = await client.PostAsJsonAsync("/api/recognitions/by-name", new { name = "Кефир 2,5%" });
+
+        Assert.Equal(HttpStatusCode.NotFound, byName.StatusCode);
+        Assert.Equal("recognition_disabled", (await byName.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("category").GetString());
 
         Assert.False(health.GetProperty("recognitionEnabled").GetBoolean());
         Assert.Equal("disabled", hermesHealth.GetProperty("status").GetString());

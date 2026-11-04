@@ -79,6 +79,42 @@ public sealed partial class HermesClient(HttpClient http, HermesOptions options,
         ArgumentNullException.ThrowIfNull(image);
         ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
 
+        object[] messages =
+        [
+            new { role = "system", content = RecognitionPrompt.System },
+            new
+            {
+                role = "user",
+                content = new object[]
+                {
+                    new { type = "text", text = RecognitionPrompt.User },
+                    new { type = "image_url", image_url = new { url = $"data:{contentType};base64,{Convert.ToBase64String(image)}" } },
+                },
+            },
+        ];
+        return await CompleteAsync(messages, cancellationToken);
+    }
+
+    /// <summary>
+    /// Asks for typical nutrition values of a food described by text only (design item 75).
+    /// <paramref name="userText"/> is the whole user message; the system message is
+    /// <see cref="EstimatePrompt.System"/>. Success and failure work as in <see cref="RecognizeAsync"/>.
+    /// </summary>
+    public async Task<HermesResult> EstimateAsync(string userText, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userText);
+
+        object[] messages =
+        [
+            new { role = "system", content = EstimatePrompt.System },
+            new { role = "user", content = userText },
+        ];
+        return await CompleteAsync(messages, cancellationToken);
+    }
+
+    /// <summary>Sends one chat completion with the configured provider, model and effort.</summary>
+    private async Task<HermesResult> CompleteAsync(object[] messages, CancellationToken cancellationToken)
+    {
         var body = new
         {
             provider = options.Provider,
@@ -86,19 +122,7 @@ public sealed partial class HermesClient(HttpClient http, HermesOptions options,
             model_options = string.IsNullOrWhiteSpace(options.ReasoningEffort)
                 ? null
                 : new { reasoning_effort = options.ReasoningEffort.Trim() },
-            messages = new object[]
-            {
-                new { role = "system", content = RecognitionPrompt.System },
-                new
-                {
-                    role = "user",
-                    content = new object[]
-                    {
-                        new { type = "text", text = RecognitionPrompt.User },
-                        new { type = "image_url", image_url = new { url = $"data:{contentType};base64,{Convert.ToBase64String(image)}" } },
-                    },
-                },
-            },
+            messages,
         };
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

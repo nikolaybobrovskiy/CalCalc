@@ -207,6 +207,19 @@ export interface RecognitionView {
   candidates: unknown[]
 }
 
+/** Body of `POST /api/recognitions/by-name` (design item 75): the food as the user typed it. */
+export interface EstimateRequest {
+  name: string
+  manufacturer: string | null
+  composition: string | null
+}
+
+/** `POST /api/recognitions/by-name`: Hermes's estimate in the label proposal shape. */
+export interface EstimateView {
+  correlationId: string
+  proposal: RecognitionProposal
+}
+
 // ---- server bodies ---------------------------------------------------------------------------
 
 /** An entry as `GET /api/days/{date}` returns it: the food by its integer id and by its uid. */

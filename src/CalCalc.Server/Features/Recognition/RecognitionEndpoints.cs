@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Text.Json;
 using CalCalc.Server.Data;
 using CalCalc.Server.Domain;
 using CalCalc.Server.Features.Foods;
+using CalCalc.Server.Infrastructure;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +17,12 @@ public sealed record RecognitionView(
     RecognitionProposal Proposal,
     int? ManufacturerId,
     IReadOnlyList<FoodSearchItem> Candidates);
+
+/// <summary>Body of <c>POST /api/recognitions/by-name</c>: the food as the user typed it.</summary>
+public sealed record EstimateRequest(string? Name, string? Manufacturer, string? Composition);
+
+/// <summary>Answer of <c>POST /api/recognitions/by-name</c>. Nothing is written to the database.</summary>
+public sealed record EstimateView(string CorrelationId, RecognitionProposal Proposal);
 
 /// <summary>Answer of <c>GET /api/health/hermes</c>.</summary>
 public sealed record HermesHealthView(bool Enabled, string Status, int? HttpStatus);
@@ -48,6 +56,7 @@ public static partial class RecognitionEndpoints
         ArgumentNullException.ThrowIfNull(app);
 
         app.MapPost("/api/recognitions", RecognizeAsync).DisableAntiforgery();
+        app.MapPost("/api/recognitions/by-name", EstimateByNameAsync);
 
         app.MapGet("/api/health/hermes", async (HermesOptions options, HermesClient client, CancellationToken cancellationToken) =>
         {
@@ -163,6 +172,108 @@ public static partial class RecognitionEndpoints
         return TypedResults.Ok(new RecognitionView(correlationId, proposal, manufacturerId, candidates));
     }
 
+    public const int MaxCompositionLength = 2000;
+
+    /// <summary>
+    /// Asks Hermes for typical nutrition values of the named food (design item 75). Order of
+    /// checks: feature on (<c>404</c>), the body (<c>400</c>), then the shared one-at-a-time gate
+    /// (<c>429</c>). Nothing is written to the database and the log line never holds the name.
+    /// </summary>
+    private static async Task<IResult> EstimateByNameAsync(
+        HttpContext context,
+        HermesOptions options,
+        RecognitionGate gate,
+        HermesClient client,
+        ILoggerFactory loggerFactory)
+    {
+        var correlationId = Guid.NewGuid().ToString("N");
+        var logger = loggerFactory.CreateLogger(typeof(RecognitionEndpoints));
+        var cancellationToken = context.RequestAborted;
+
+        if (!options.Enabled)
+        {
+            return Problem(StatusCodes.Status404NotFound, "Not found", "Label recognition is not configured.", DisabledCategory, correlationId);
+        }
+
+        EstimateRequest? body;
+        try
+        {
+            body = await context.Request.ReadFromJsonAsync<EstimateRequest>(cancellationToken);
+        }
+        // Not JSON, wrong content type, or a value of the wrong type.
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or BadHttpRequestException
+            && !cancellationToken.IsCancellationRequested)
+        {
+            body = null;
+        }
+
+        var name = body?.Name?.Trim() ?? "";
+        var manufacturer = Optional(body?.Manufacturer);
+        var composition = Optional(body?.Composition);
+        string? invalid = name.Length == 0 ? "Enter the food name."
+            : name.Length > InputRules.MaxFoodNameLength ? $"The name is longer than {InputRules.MaxFoodNameLength} characters."
+            : manufacturer?.Length > InputRules.MaxFoodNameLength ? $"The manufacturer is longer than {InputRules.MaxFoodNameLength} characters."
+            : composition?.Length > MaxCompositionLength ? $"The composition is longer than {MaxCompositionLength} characters."
+            : null;
+        if (body is null || invalid is not null)
+        {
+            LogEstimate(logger, correlationId, 0, BadRequestCategory);
+            return Problem(StatusCodes.Status400BadRequest, "Bad request",
+                invalid ?? "Send a JSON object with the field 'name'.", BadRequestCategory, correlationId);
+        }
+
+        if (!gate.TryEnter())
+        {
+            LogEstimate(logger, correlationId, 0, BusyCategory);
+            return Problem(StatusCodes.Status429TooManyRequests, "Busy", "Recognition already running.", BusyCategory, correlationId);
+        }
+
+        var stopwatch = Stopwatch.StartNew();
+        HermesResult result;
+        try
+        {
+            result = await client.EstimateAsync(EstimatePrompt.User(name, manufacturer, composition), cancellationToken);
+        }
+        finally
+        {
+            gate.Exit();
+        }
+
+        var elapsed = (long)stopwatch.Elapsed.TotalMilliseconds;
+
+        if (!result.Succeeded)
+        {
+            var category = HermesFailures.Category(result.Failure!.Value);
+            LogEstimate(logger, correlationId, elapsed, category);
+            return result.Failure == HermesFailure.Timeout
+                ? Problem(StatusCodes.Status504GatewayTimeout, "Hermes timeout", "Hermes did not answer in time.", category, correlationId)
+                : Problem(StatusCodes.Status502BadGateway, "Hermes error", FailureDetail(result.Failure.Value), category, correlationId);
+        }
+
+        var validation = ProposalValidator.Validate(result.Content);
+        if (!validation.IsValid)
+        {
+            LogEstimate(logger, correlationId, elapsed, HermesFailures.InvalidResponse);
+            return Problem(StatusCodes.Status502BadGateway, "Hermes error", "The answer was not a usable estimate.",
+                HermesFailures.InvalidResponse, correlationId);
+        }
+
+        var proposal = validation.Proposal!;
+        if (proposal.IsUnreadable)
+        {
+            LogEstimate(logger, correlationId, elapsed, UnreadableCategory);
+            var unreadable = Problem(StatusCodes.Status422UnprocessableEntity, "No estimate",
+                "The nutrition values could not be estimated from the name.", UnreadableCategory, correlationId);
+            unreadable.ProblemDetails.Extensions["reason"] = proposal.Reason;
+            return unreadable;
+        }
+
+        LogEstimate(logger, correlationId, elapsed, "ok");
+        return TypedResults.Ok(new EstimateView(correlationId, proposal));
+    }
+
+    private static string? Optional(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
     private sealed record UploadError(int Status, string Title, string Detail, string Category);
 
     private sealed record Upload(byte[]? Image, string? ContentType, UploadError? Error);
@@ -264,4 +375,7 @@ public static partial class RecognitionEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Recognition {CorrelationId} finished in {ElapsedMs} ms: {Outcome}")]
     private static partial void LogOutcome(ILogger logger, string correlationId, long elapsedMs, string outcome);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Estimate by name {CorrelationId} finished in {ElapsedMs} ms: {Outcome}")]
+    private static partial void LogEstimate(ILogger logger, string correlationId, long elapsedMs, string outcome);
 }

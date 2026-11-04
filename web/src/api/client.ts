@@ -2,6 +2,8 @@
 // server says this bundle is out of date, and turns errors into one ApiError shape.
 import type {
   EntryUpdate,
+  EstimateRequest,
+  EstimateView,
   HealthView,
   OpenFoodFactsLookup,
   PushOp,
@@ -232,6 +234,9 @@ export const recognize = async (image: Blob, signal?: AbortSignal): Promise<Reco
   body.append('image', image, 'label.jpg')
   return (await request<RecognitionView>('POST', '/api/recognitions', body, signal)).data
 }
+/** Asks Hermes for typical values of the named food (design item 75); the server writes nothing. */
+export const estimateByName = async (food: EstimateRequest, signal?: AbortSignal): Promise<EstimateView> =>
+  (await request<EstimateView>('POST', '/api/recognitions/by-name', food, signal)).data
 
 // Open Food Facts lookup (design: Barcodes)
 
