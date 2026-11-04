@@ -33,6 +33,8 @@ class FakeRecognition {
   onresult: ((event: unknown) => void) | null = null
   onerror: ((event: { error: string }) => void) | null = null
   onend: (() => void) | null = null
+  onstart: (() => void) | null = null
+  onaudiostart: (() => void) | null = null
   start = vi.fn()
   stop = vi.fn()
   abort = vi.fn()
@@ -242,6 +244,72 @@ describe('recording', () => {
     expect(recognition().abort).toHaveBeenCalledOnce()
     expect(wrapper.find('[data-test="voice-panel"]').exists()).toBe(false)
     expect(api.entryText).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the browser does not cooperate', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('Cancel closes the panel even when abort throws', async () => {
+    await open()
+    await button().trigger('click')
+    recognition().abort.mockImplementation(() => {
+      throw new Error('InvalidStateError')
+    })
+
+    await wrapper.find('[data-test="voice-cancel"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="voice-panel"]').exists()).toBe(false)
+  })
+
+  it('Stop takes the text so far when the browser never ends', async () => {
+    await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await button().trigger('click')
+    recognition().onstart?.()
+    recognition().result({ text: 'творог 200 грамм', final: false })
+    await flushPromises()
+
+    await wrapper.find('[data-test="voice-stop"]').trigger('click')
+    vi.advanceTimersByTime(1500)
+    await flushPromises()
+
+    expect((wrapper.find('[data-test="voice-text"]').element as HTMLTextAreaElement).value).toBe('творог 200 грамм')
+  })
+
+  it('opens the text box when recording never starts, and the typed text can be sent', async () => {
+    api.entryText.mockReturnValue(new Promise(() => {}))
+    await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await button().trigger('click')
+    expect(wrapper.find('[data-test="voice-live"]').exists()).toBe(true)
+
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+
+    expect(recognition().abort).toHaveBeenCalledOnce()
+    expect(wrapper.find('[data-test="voice-error"]').text()).toContain("didn't start")
+    await wrapper.find('[data-test="voice-text"]').setValue('кефир 250 мл')
+    await wrapper.find('[data-test="voice-send"]').trigger('click')
+    await flushPromises()
+    expect(api.entryText).toHaveBeenCalledOnce()
+    expect(api.entryText.mock.calls[0][0]).toMatchObject({ text: 'кефир 250 мл' })
+  })
+
+  it('does not give up while the browser is recording', async () => {
+    await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await button().trigger('click')
+    recognition().onaudiostart?.()
+
+    vi.advanceTimersByTime(10000)
+    await flushPromises()
+
+    expect(recognition().abort).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="voice-live"]').exists()).toBe(true)
   })
 })
 

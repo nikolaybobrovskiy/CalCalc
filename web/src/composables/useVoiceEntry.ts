@@ -2,7 +2,10 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, type Ref } from 
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ApiError, entryText, getHealth } from '@/api/client'
 import { appSync } from '@/data/appSync'
-import { speechErrorMessage, speechRecognizer, SPEECH_LANG, transcriptOf, type SpeechRecognizer } from '@/lib/speech'
+import {
+  speechErrorMessage, speechRecognizer, SPEECH_LANG, SPEECH_NOT_STARTED, SPEECH_START_TIMEOUT_MS, SPEECH_STOP_TIMEOUT_MS,
+  transcriptOf, type SpeechRecognizer,
+} from '@/lib/speech'
 
 /**
  * The steps of a voice entry on the day screen (design item 77):
@@ -52,6 +55,24 @@ export function useVoiceEntry(date: Ref<string>) {
   /** Counts the voice entries begun; an event or answer of an older one changes nothing. */
   let run = 0
   let gone = false
+  /** The start check and the Stop fallback; cleared whenever a voice entry ends. */
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  function clearTimer(): void {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  /** Stops the browser's recording without letting a throwing stop/abort break the app. */
+  function quietly(action: () => void): void {
+    try {
+      action()
+    } catch {
+      // Safari may throw when recording never started; there is nothing left to stop then.
+    }
+  }
 
   function onOnlineChange(): void {
     online.value = navigator.onLine
@@ -83,10 +104,20 @@ export function useVoiceEntry(date: Ref<string>) {
     recognition.interimResults = true
     recognition.maxAlternatives = 1
     let failure: string | null = null
+    let alive = false
+    const live = () => {
+      if (mine === run && !alive) {
+        alive = true
+        clearTimer()
+      }
+    }
+    recognition.onstart = live
+    recognition.onaudiostart = live
     recognition.onresult = (event) => {
       if (mine !== run) {
         return
       }
+      live()
       const { final, interim } = transcriptOf(event)
       state.value = { kind: 'listening', text: final, interim }
     }
@@ -95,10 +126,11 @@ export function useVoiceEntry(date: Ref<string>) {
         failure = speechErrorMessage(event.error)
       }
     }
-    recognition.onend = () => {
-      if (mine !== run) {
+    const finish = () => {
+      if (mine !== run || state.value?.kind !== 'listening') {
         return
       }
+      clearTimer()
       recognizer = null
       const current = state.value
       const text = current?.kind === 'listening' ? `${current.text} ${current.interim}`.trim() : ''
@@ -106,33 +138,71 @@ export function useVoiceEntry(date: Ref<string>) {
       if (failure) {
         state.value = { kind: 'error', text, message: failure, editable: text !== '' }
       } else if (!text) {
-        state.value = { kind: 'error', text: '', message: speechErrorMessage('no-speech')!, editable: false }
+        // The text box opens, so the text can be typed or dictated with the keyboard instead.
+        state.value = { kind: 'error', text: '', message: speechErrorMessage('no-speech')!, editable: true }
       } else {
         state.value = { kind: 'review', text }
       }
     }
+    recognition.onend = finish
+    stopFallback = () => finish()
     state.value = { kind: 'listening', text: '', interim: '' }
     try {
       recognition.start()
     } catch {
       recognizer = null
-      state.value = { kind: 'error', text: '', message: speechErrorMessage('')!, editable: false }
+      state.value = { kind: 'error', text: '', message: SPEECH_NOT_STARTED, editable: true }
+      return
     }
+    // No start, audio or result in time: recording is given up and the text box opens instead.
+    timer = setTimeout(() => {
+      timer = null
+      if (mine !== run || alive || state.value?.kind !== 'listening') {
+        return
+      }
+      run++
+      const stuck = recognizer
+      recognizer = null
+      if (stuck) {
+        quietly(() => stuck.abort())
+      }
+      state.value = { kind: 'error', text: '', message: SPEECH_NOT_STARTED, editable: true }
+    }, SPEECH_START_TIMEOUT_MS)
   }
+
+  /** Ends the current recording with the text so far when the browser does not end it after Stop. */
+  let stopFallback: (() => void) | null = null
 
   /** Stop: the browser gives its last result, then the text waits for review. */
   function stop(): void {
-    recognizer?.stop()
+    if (state.value?.kind !== 'listening') {
+      return
+    }
+    const current = recognizer
+    if (current) {
+      quietly(() => current.stop())
+    }
+    const fallback = stopFallback
+    clearTimer()
+    timer = setTimeout(() => {
+      timer = null
+      fallback?.()
+    }, SPEECH_STOP_TIMEOUT_MS)
   }
 
   /** Cancel at any step: recording or the request stops, and nothing is kept. */
   function cancel(): void {
     run++
-    recognizer?.abort()
+    clearTimer()
+    stopFallback = null
+    const current = recognizer
     recognizer = null
+    state.value = null
+    if (current) {
+      quietly(() => current.abort())
+    }
     request?.abort()
     request = null
-    state.value = null
   }
 
   /** Edits the text under review (or after an error). */

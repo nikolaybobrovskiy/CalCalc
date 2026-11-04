@@ -35,6 +35,9 @@ export interface SpeechRecognizer {
   onresult: ((event: SpeechResultEvent) => void) | null
   onerror: ((event: SpeechErrorEvent) => void) | null
   onend: (() => void) | null
+  /** Recording began; Safari in an installed app may never send it (or anything else). */
+  onstart?: (() => void) | null
+  onaudiostart?: (() => void) | null
   start: () => void
   stop: () => void
   abort: () => void
@@ -67,6 +70,16 @@ export function transcriptOf(event: SpeechResultEvent): { final: string; interim
   const join = (parts: string[]) => parts.join(' ').replace(/\s+/g, ' ').trim()
   return { final: join(final), interim: join(interim) }
 }
+
+/** How long recording may show no sign of life (start, audio or a result) before it is given up. */
+export const SPEECH_START_TIMEOUT_MS = 5000
+
+/** How long Stop waits for the browser to end before the text so far is taken as it is. */
+export const SPEECH_STOP_TIMEOUT_MS = 1500
+
+/** Shown when recording never started; the text box stays open for typing or keyboard dictation. */
+export const SPEECH_NOT_STARTED =
+  "Speech recognition didn't start. On iPhone it may not work in the installed app: type what you ate below, or use the keyboard's microphone."
 
 /** The message for a recognition error; null for `aborted`, which only follows Cancel. */
 export function speechErrorMessage(error: string): string | null {
