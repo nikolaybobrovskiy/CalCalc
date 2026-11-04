@@ -2223,6 +2223,39 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     lookup and a late answer is discarded. FoodEditView: the barcode is
     edited, cleared and validated.
 
+### Target Files to Create/Modify — Label photo on the food form (P1)
+
+##### 74. `web/src/components/FoodForm.vue`, `CameraButton.vue`, `web/src/views/FoodEditView.vue`, `AddView.vue`, `web/src/lib/recognition.ts` (Modify); `web/src/components/FoodForm.photo.spec.ts` (Create)
+
+*   **Type / Scope**: Client only; the server is unchanged.
+*   **Proposed Changes**: `FoodForm` gets the icon button "Get nutrition
+    values from photo" (the `CameraButton` look, that text as its
+    accessible name and tooltip) next to the basis buttons, wherever the
+    form is used (food editor and the add screen's create form). It sends
+    the photo through the item 53/54 path (`imageResize`, `POST
+    /api/recognitions`). It is hidden when `recognitionEnabled` is false (or
+    the health check got no answer), and disabled with "Reading a label
+    photo needs a connection." while the browser is offline.
+    On success the form's basis, kcal, protein, fat, carbs and standard
+    portion weight take the label's values (a value the label did not give
+    keeps the field); the name and manufacturer are filled only when empty
+    (the food has no composition field, so composition is not used); the
+    barcode and source are not touched. The server's `manufacturerId` and
+    `candidates` are ignored: the manufacturer is matched on the device by
+    name, or proposed as the picker's "Create '<name>'" option. Nothing is
+    saved; a note "From the label photo: check the values, then save."
+    shows (there are no per-field prefill marks to reuse), the add screen
+    drops its Open Food Facts marks, and focus goes to Kcal.
+    Errors show under the basis row with the add screen's messages
+    (`recognitionMessage`, including the unreadable reason) and leave the
+    form as it was. Tapping the button again, leaving the screen (the form
+    is locked or unmounted) or a save starting cancels a running read, and
+    a late answer is dropped.
+    Tests: per-100 g and per-portion-without-weight fills, a name already
+    there kept, an unknown manufacturer proposed, the unreadable reason,
+    hidden when off, offline state, cancel by a second tap, and a late
+    answer dropped after leaving the food editor.
+
 ### Verification Plan
 
 *   **Compilation/Build**: `dotnet build CalCalc.slnx` (warnings as errors);

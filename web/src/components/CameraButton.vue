@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
-// The camera icon in the search field (design item 53): the phone opens its camera, a desktop
-// browser its file picker. Hidden when label recognition is not configured.
-defineProps<{ enabled: boolean; disabled?: boolean }>()
+// The camera icon in the search field (design item 53) and on the food form (item 74): the phone
+// opens its camera, a desktop browser its file picker. Hidden when label recognition is not configured.
+withDefaults(defineProps<{ enabled: boolean; disabled?: boolean; label?: string }>(), { label: 'Read a label photo' })
 /** `start`: the tap that opens the camera or file picker; `photo`: the picked photo. */
 const emit = defineEmits<{ start: []; photo: [file: File] }>()
 
@@ -27,7 +27,7 @@ function onChange(event: Event): void {
 
 <template>
   <template v-if="enabled">
-    <button type="button" class="btn btn-icon" aria-label="Read a label photo" :disabled="disabled" data-test="camera-button" @click="open">📷</button>
+    <button type="button" class="btn btn-icon" :aria-label="label" :title="label" :disabled="disabled" data-test="camera-button" @click="open">📷</button>
     <input
       ref="input"
       class="file"

@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ManufacturerPicker from './ManufacturerPicker.vue'
 import BarcodeButton from './BarcodeButton.vue'
+import CameraButton from './CameraButton.vue'
+import { recognize } from '@/api/client'
+import { findManufacturerByName } from '@/data/repo'
+import { resizeImage } from '@/lib/imageResize'
+import { recognitionMessage } from '@/lib/recognition'
 import type { FoodDraft } from '@/lib/foodDraft'
 import type { NutritionBasis, OpenFoodFactsLookup } from '@/api/types'
 import { formatAmount, formatFraction, parseNumber, portionLabel } from '@/lib/nutrition'
@@ -22,11 +27,15 @@ const props = withDefaults(defineProps<{
   manufacturerText?: string
   /** Set when the form was filled from Open Food Facts: the note and the field marks. */
   openFoodFacts?: Pick<OpenFoodFactsLookup, 'missing' | 'kcalFromKj' | 'unit'> | null
-}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false, manufacturerText: '', openFoodFacts: null })
+  /** Whether the server has label recognition; the photo button shows only then. */
+  recognitionEnabled?: boolean
+}>(), { errors: () => ({}), busy: false, saveLabel: 'Save', lockFood: false, manufacturerText: '', openFoodFacts: null, recognitionEnabled: false })
 const emit = defineEmits<{
   save: []
   /** True while the manufacturer picker is creating one or holds text that is not a chosen manufacturer. */
   blocked: [blocked: boolean]
+  /** The form's values were filled from a label photo (the parent drops its Open Food Facts marks). */
+  photoFilled: []
 }>()
 
 const manufacturerBusy = ref(false)
@@ -70,6 +79,116 @@ function setBasis(basis: NutritionBasis): void {
   // Focus moves to the Kcal field, so the values can be typed straight after picking the basis.
   void nextTick(() => document.getElementById('food-kcal')?.focus())
 }
+
+// ---- nutrition values from a label photo (design item 74) ----------------------------------
+
+const PHOTO_LABEL = 'Get nutrition values from photo'
+
+/** The browser's online state: reading a label needs the server. */
+const online = ref(typeof navigator === 'undefined' ? true : navigator.onLine)
+function onOnlineChange(): void {
+  online.value = navigator.onLine
+}
+onMounted(() => {
+  window.addEventListener('online', onOnlineChange)
+  window.addEventListener('offline', onOnlineChange)
+})
+
+const photoReading = ref(false)
+const photoError = ref<string | null>(null)
+/** Set once the form was filled from a photo: the note above the values. */
+const photoFilled = ref(false)
+/** A manufacturer name from the photo that matched none on the device; the picker offers to create it. */
+const photoManufacturerText = ref('')
+/** Changed to start the picker again with the photo's name (it reads its starting text when created). */
+const pickerKey = ref(0)
+let photoController: AbortController | null = null
+/** A save runs or the screen was left: no photo is read and a late answer is dropped. */
+const photoBlocked = computed(() => props.lockFood || props.busy)
+
+/** Stops a running recognition; its answer is then dropped. */
+function cancelPhoto(): void {
+  photoController?.abort()
+  photoController = null
+  photoReading.value = false
+}
+
+/** The label's number as printed; a value the label did not give keeps the field as it is. */
+function fill(current: string, value: number | null): string {
+  return value == null ? current : String(value)
+}
+
+async function onPhoto(file: File): Promise<void> {
+  cancelPhoto()
+  if (photoBlocked.value) {
+    return
+  }
+  const controller = new AbortController()
+  photoController = controller
+  photoReading.value = true
+  photoError.value = null
+  try {
+    const image = await resizeImage(file)
+    if (controller.signal.aborted) {
+      return
+    }
+    const { proposal } = await recognize(image, controller.signal)
+    // The server's manufacturerId and candidates use its own keys; the device matches by name.
+    const printed = proposal.manufacturer?.trim() ?? ''
+    const takeManufacturer = printed !== '' && !draft.value.manufacturer && !manufacturerUnresolved.value
+    const manufacturer = takeManufacturer ? await findManufacturerByName(printed) : null
+    // Another tap, leaving the screen or a save that started meanwhile drops the answer.
+    if (controller.signal.aborted || photoBlocked.value) {
+      return
+    }
+    const d = draft.value
+    if (proposal.basis) {
+      d.basis = proposal.basis
+    }
+    d.kcal = fill(d.kcal, proposal.kcal)
+    d.protein = fill(d.protein, proposal.protein)
+    d.fat = fill(d.fat, proposal.fat)
+    d.carbs = fill(d.carbs, proposal.carbs)
+    d.standardPortionGrams = fill(d.standardPortionGrams, proposal.portionGrams)
+    if (d.name.trim() === '' && proposal.name?.trim()) {
+      d.name = proposal.name.trim()
+    }
+    // The user may have picked or typed a manufacturer while the match was looked up.
+    if (takeManufacturer && !d.manufacturer && !manufacturerUnresolved.value) {
+      if (manufacturer) {
+        d.manufacturer = manufacturer
+      } else {
+        photoManufacturerText.value = printed
+        pickerKey.value++
+      }
+    }
+    photoFilled.value = true
+    emit('photoFilled')
+    void nextTick(() => document.getElementById('food-kcal')?.focus())
+  } catch (e) {
+    if (!controller.signal.aborted) {
+      photoError.value = recognitionMessage(e)
+    }
+  } finally {
+    if (photoController === controller) {
+      photoController = null
+      photoReading.value = false
+    }
+  }
+}
+
+// Leaving the screen locks the form, and a save makes it busy: a running recognition stops there.
+watch(photoBlocked, (locked) => {
+  if (locked) {
+    cancelPhoto()
+  }
+})
+
+onBeforeUnmount(() => {
+  cancelPhoto()
+  window.removeEventListener('online', onOnlineChange)
+  window.removeEventListener('offline', onOnlineChange)
+})
 
 /** Whether the standard portion checkbox shows: only a per-100 g food that has a portion weight. */
 const canUseStandardPortion = computed(() => {
@@ -171,6 +290,7 @@ const NUTRIENTS = [
       From Open Food Facts: check the values against the package.
       <template v-if="offUnitNote"><br />{{ offUnitNote }}</template>
     </p>
+    <p v-if="photoFilled" class="off-note" data-test="photo-note">From the label photo: check the values, then save.</p>
     <fieldset class="food-fields" :disabled="lockFood">
       <div class="field">
         <label for="food-name">Name</label>
@@ -182,8 +302,9 @@ const NUTRIENTS = [
       <div class="field">
         <label for="manufacturer">Manufacturer (optional)</label>
         <ManufacturerPicker
+          :key="pickerKey"
           v-model="draft.manufacturer"
-          :initial-text="props.manufacturerText"
+          :initial-text="photoManufacturerText || props.manufacturerText"
           :error="err('manufacturerId')"
           @busy="manufacturerBusy = $event"
           @unresolved="manufacturerUnresolved = $event"
@@ -213,14 +334,22 @@ const NUTRIENTS = [
 
       <div class="field">
         <span class="label">Values are</span>
-        <div class="row" role="radiogroup">
-          <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'Per100g'" :class="{ active: draft.basis === 'Per100g' }" data-test="basis-per100g" @click="setBasis('Per100g')">
-            per 100 g
-          </button>
-          <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'PerPortion'" :class="{ active: draft.basis === 'PerPortion' }" data-test="basis-perportion" @click="setBasis('PerPortion')">
-            per portion
-          </button>
+        <div class="row basis">
+          <div class="row" role="radiogroup">
+            <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'Per100g'" :class="{ active: draft.basis === 'Per100g' }" data-test="basis-per100g" @click="setBasis('Per100g')">
+              per 100 g
+            </button>
+            <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'PerPortion'" :class="{ active: draft.basis === 'PerPortion' }" data-test="basis-perportion" @click="setBasis('PerPortion')">
+              per portion
+            </button>
+          </div>
+          <span v-if="recognitionEnabled" class="photo" data-test="photo-fill">
+            <CameraButton :enabled="true" :label="PHOTO_LABEL" :disabled="photoBlocked || (!online && !photoReading)" @start="cancelPhoto" @photo="onPhoto" />
+          </span>
         </div>
+        <span v-if="recognitionEnabled && !online" class="muted small" data-test="photo-offline">Reading a label photo needs a connection.</span>
+        <span v-if="photoReading" class="muted small" data-test="photo-reading">Reading the label… Tap the camera again to cancel.</span>
+        <span v-if="photoError" class="field-error" data-test="photo-error">{{ photoError }}</span>
         <span v-for="m in err('basis')" :key="m" class="field-error">{{ m }}</span>
       </div>
 
@@ -360,6 +489,11 @@ const NUTRIENTS = [
 
 .barcode .input {
   flex: 1;
+}
+
+.basis {
+  flex-wrap: nowrap;
+  justify-content: space-between;
 }
 
 .small {

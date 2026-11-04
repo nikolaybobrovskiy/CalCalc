@@ -35,8 +35,8 @@ import {
 import { queryCodes } from '@/lib/barcode'
 import { leaveWarning } from '@/lib/leaveWarning'
 import { parseNumber } from '@/lib/nutrition'
-import { PhotoUnusableError, resizeImage } from '@/lib/imageResize'
-import { draftFromProposal, manufacturerText, matchProposal, type RecognitionMatch } from '@/lib/recognition'
+import { resizeImage } from '@/lib/imageResize'
+import { draftFromProposal, manufacturerText, matchProposal, recognitionMessage, type RecognitionMatch } from '@/lib/recognition'
 
 const route = useRoute()
 const router = useRouter()
@@ -209,19 +209,6 @@ function closeRecognition(): void {
   recognitionController = null
   recognitionMatch = null
   recognition.value = null
-}
-
-function recognitionMessage(e: unknown): string {
-  if (e instanceof PhotoUnusableError) {
-    return e.message
-  }
-  if (e instanceof ApiError) {
-    if (e.kind === 'unreachable') {
-      return 'Server unreachable.'
-    }
-    return e.reason ? `${e.message} ${e.reason}` : e.message
-  }
-  return 'The label could not be read.'
 }
 
 async function onPhoto(file: File): Promise<void> {
@@ -628,11 +615,13 @@ function retry(): void {
         mode="log"
         :manufacturer-text="draftManufacturerText"
         :open-food-facts="draftOpenFoodFacts"
+        :recognition-enabled="recognitionEnabled"
         :errors="formErrors"
         :busy="busy"
         :lock-food="busy"
         save-label="Save food and entry"
         @blocked="formBlocked = $event"
+        @photo-filled="draftOpenFoodFacts = null"
         @save="saveNewFood"
       >
         <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="retry" />

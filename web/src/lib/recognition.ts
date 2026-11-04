@@ -5,7 +5,9 @@
 // its normalised name (not archived); the foods by the normal search for the proposed name with
 // limit 50, that manufacturer's foods first (search order kept in each group), top 5.
 import type { FoodSearchItem, ManufacturerView, RecognitionProposal } from '@/api/types'
+import { ApiError } from '@/api/client'
 import { findManufacturerByName, searchFoods, SEARCH_LIMIT_MAX } from '@/data/repo'
+import { PhotoUnusableError } from './imageResize'
 import { emptyDraft, type FoodDraft } from './foodDraft'
 
 export const CANDIDATE_LIMIT = 5
@@ -57,4 +59,18 @@ export function draftFromProposal(proposal: RecognitionProposal, manufacturer: M
 /** The printed manufacturer name the picker should offer to create, when no manufacturer matched. */
 export function manufacturerText(proposal: RecognitionProposal, manufacturer: ManufacturerView | null): string {
   return manufacturer ? '' : proposal.manufacturer?.trim() ?? ''
+}
+
+/** The message for a failed label photo: the add screen and the food form show the same ones. */
+export function recognitionMessage(e: unknown): string {
+  if (e instanceof PhotoUnusableError) {
+    return e.message
+  }
+  if (e instanceof ApiError) {
+    if (e.kind === 'unreachable') {
+      return 'Server unreachable.'
+    }
+    return e.reason ? `${e.message} ${e.reason}` : e.message
+  }
+  return 'The label could not be read.'
 }

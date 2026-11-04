@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FoodForm from '@/components/FoodForm.vue'
 import RejectedNotice from '@/components/RejectedNotice.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
-import { ApiError } from '@/api/client'
+import { ApiError, getHealth } from '@/api/client'
 import { appSync } from '@/data/appSync'
 import { foodKey } from '@/data/db'
 import { archiveFood, getFood, updateFood } from '@/data/repo'
@@ -142,6 +142,18 @@ async function discardRejected(): Promise<void> {
 }
 
 onMounted(load)
+
+/** Whether the server has Hermes settings; the form's photo button shows only then. */
+const recognitionEnabled = ref(false)
+const healthController = new AbortController()
+onMounted(async () => {
+  try {
+    recognitionEnabled.value = (await getHealth(healthController.signal)).recognitionEnabled === true
+  } catch {
+    // Offline or no answer: label photos need the server, so the button stays hidden.
+  }
+})
+onBeforeUnmount(() => healthController.abort())
 </script>
 
 <template>
@@ -168,6 +180,7 @@ onMounted(load)
         :errors="errors"
         :busy="busy"
         :lock-food="retired"
+        :recognition-enabled="recognitionEnabled"
         @blocked="formBlocked = $event"
         @save="save"
       >
