@@ -149,6 +149,43 @@ export interface HealthView {
   recognitionEnabled: boolean
   /** The Open Food Facts lookup by barcode is on. */
   openFoodFactsEnabled?: boolean
+  /** The Hermes settings and the MCP token are set, so voice entry can work (design item 77). */
+  voiceEntryEnabled?: boolean
+}
+
+// ---- voice entry (design item 77) -------------------------------------------------------------
+
+/** Body of `POST /api/recognitions/entry-text`: the spoken (and possibly edited) text and the viewed day. */
+export interface EntryTextRequest {
+  text: string
+  date: string
+}
+
+/**
+ * One item the server matched to an existing food, in the add form's shape. A per-portion food has
+ * `portionFraction`; a per-100 g food has `grams`, and also `portionFraction` when the amount was
+ * said in portions. Both are null when the amount could not be used.
+ */
+export interface EntryTextItem {
+  spokenName: string
+  foodUid: string
+  name: string
+  manufacturerName: string | null
+  basis: NutritionBasis
+  standardPortionGrams: number | null
+  grams: number | null
+  portionFraction: number | null
+  /** The amount was said in millilitres and is counted as grams one to one. */
+  mlAsGrams: boolean
+  totals: NutritionValues | null
+}
+
+/** `POST /api/recognitions/entry-text`. Nothing is written on the server. */
+export interface EntryTextView {
+  correlationId: string
+  items: EntryTextItem[]
+  /** The spoken names of the foods that are not among the user's foods. */
+  notFound: string[]
 }
 
 // ---- Open Food Facts lookup (design: Barcodes) ------------------------------------------------

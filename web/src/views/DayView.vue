@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DateSwitcher from '@/components/DateSwitcher.vue'
 import Totals from '@/components/Totals.vue'
 import EntryList from '@/components/EntryList.vue'
 import SplitAddButton from '@/components/SplitAddButton.vue'
+import VoicePanel from '@/components/VoicePanel.vue'
 import { ApiError } from '@/api/client'
 import { appSync } from '@/data/appSync'
 import { deleteEntry } from '@/data/repo'
@@ -12,6 +13,7 @@ import { marksOf } from '@/data/syncStatus'
 import type { EntryView } from '@/api/types'
 import { useDay } from '@/composables/useDay'
 import { useToasts } from '@/composables/useToasts'
+import { useVoiceEntry, VOICE_OFFLINE } from '@/composables/useVoiceEntry'
 import { isValidDate, todayLocal } from '@/lib/date'
 
 const route = useRoute()
@@ -26,6 +28,13 @@ const date = computed(() => {
 const { day, loading, error, refresh } = useDay(date)
 const deleting = ref<string | null>(null)
 const marks = computed(() => marksOf(appSync.state, 'entry'))
+const voice = useVoiceEntry(date)
+const voiceState = voice.state
+const voiceOnline = voice.online
+const voiceAvailable = voice.available
+
+// Another day drops a voice entry that was meant for this one.
+watch(date, () => voice.cancel())
 
 function goTo(newDate: string): void {
   void router.push(newDate === todayLocal() ? { name: 'today' } : { name: 'day', params: { date: newDate } })
@@ -58,7 +67,32 @@ async function remove(entry: EntryView): Promise<void> {
 
     <div class="add-row">
       <SplitAddButton :to="{ name: 'add', query: { date } }" :quick-to="{ name: 'quick', query: { date } }" />
+      <button
+        v-if="voiceAvailable"
+        type="button"
+        class="btn btn-primary voice-button"
+        :class="{ active: voiceState?.kind === 'listening' }"
+        aria-label="Add by voice"
+        :title="voiceOnline ? 'Add by voice' : VOICE_OFFLINE"
+        :aria-describedby="voiceOnline ? undefined : 'voice-offline'"
+        :disabled="!voiceOnline || voiceState?.kind === 'sending'"
+        data-test="voice-button"
+        @click="voiceState?.kind === 'listening' ? voice.stop() : voice.start()"
+      >
+        <span aria-hidden="true">🎤&#xFE0E;</span>
+      </button>
     </div>
+    <p v-if="voiceAvailable && !voiceOnline" id="voice-offline" class="muted voice-offline" data-test="voice-offline">{{ VOICE_OFFLINE }}</p>
+    <VoicePanel
+      v-if="voiceState"
+      :state="voiceState"
+      :online="voiceOnline"
+      @stop="voice.stop"
+      @cancel="voice.cancel"
+      @send="voice.send"
+      @text="voice.setText"
+      @retry="voice.start"
+    />
 
     <p v-if="error" class="error-text">
       <!-- A day in the window comes from this device; an older one offline says "Not available offline". -->
@@ -74,6 +108,22 @@ async function remove(entry: EntryView): Promise<void> {
 
 <style scoped>
 .add-row {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.add-row > :first-child {
+  flex: 1;
+}
+
+.voice-button {
+  min-width: var(--touch);
+  padding: 0;
+}
+
+.voice-offline {
+  margin-top: calc(-1 * var(--space-2));
   margin-bottom: var(--space-3);
 }
 </style>

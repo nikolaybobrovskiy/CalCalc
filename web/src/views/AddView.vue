@@ -11,11 +11,12 @@ import CameraButton from '@/components/CameraButton.vue'
 import BarcodeButton from '@/components/BarcodeButton.vue'
 import BarcodeResult, { type BarcodeState } from '@/components/BarcodeResult.vue'
 import RecognitionResult, { type RecognitionState } from '@/components/RecognitionResult.vue'
+import VoiceEntryList from '@/components/VoiceEntryList.vue'
 import { ApiError, getHealth, lookupOpenFoodFacts, recognize } from '@/api/client'
 import { appSync } from '@/data/appSync'
-import { findFoodByBarcode, findManufacturerByName, setFavorite } from '@/data/repo'
+import { createEntry, findFoodByBarcode, findManufacturerByName, setFavorite } from '@/data/repo'
 import { marksOf } from '@/data/syncStatus'
-import type { FoodSearchItem, OpenFoodFactsLookup } from '@/api/types'
+import type { EntryTextView, FoodSearchItem, OpenFoodFactsLookup } from '@/api/types'
 import { useFoodSearch } from '@/composables/useFoodSearch'
 import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
@@ -37,6 +38,7 @@ import { leaveWarning } from '@/lib/leaveWarning'
 import { parseNumber } from '@/lib/nutrition'
 import { resizeImage } from '@/lib/imageResize'
 import { draftFromProposal, manufacturerText, matchProposal, recognitionMessage, type RecognitionMatch } from '@/lib/recognition'
+import { defaultAmount, rowAmount, voiceRows as resolveVoiceRows, type VoiceRow } from '@/lib/voiceEntry'
 
 const route = useRoute()
 const router = useRouter()
@@ -51,11 +53,23 @@ const { query, results, resultsQuery, loading, error: searchError, refresh, stop
 const searchBox = ref<InstanceType<typeof SearchBox> | null>(null)
 const foodMarks = computed(() => marksOf(appSync.state, 'food'))
 
-type Mode = 'search' | 'amount' | 'create'
+type Mode = 'search' | 'amount' | 'create' | 'voice'
 const mode = ref<Mode>('search')
 const selected = shallowRef<FoodSearchItem | null>(null)
 const amount = ref<AmountValue>({ gramsText: '', fraction: null })
 const draft = ref<FoodDraft>(emptyDraft())
+/** Voice entry (design item 77): the rows of the list, when the answer had more than one item. */
+const voiceList = ref<VoiceRow[]>([])
+/** The voice row whose food is being chosen in the search; null when none. */
+const picking = ref<number | null>(null)
+/** The amount form holds the one item of a voice answer: it counts as a change, and its notes show. */
+const voiceAmount = ref(false)
+/** That item's amount was said in millilitres. */
+const voiceMl = ref(false)
+const voiceSaving = ref(false)
+const voiceError = ref<string | null>(null)
+/** Counts the voice lists shown; a Save all of an older (discarded) list stops before its next write. */
+let voiceRun = 0
 /** A label's manufacturer name that matched none, offered by the form's picker as "Create '<name>'". */
 const draftManufacturerText = ref('')
 /** Set while the create form holds a product from Open Food Facts: its note and field marks. */
@@ -115,6 +129,9 @@ watch(() => saver.value.state.value, (state) => {
 const dirty = computed(() => !retired.value && (
   (mode.value === 'amount' && (amount.value.gramsText.trim() !== '' || amount.value.fraction !== defaultFraction(selected.value)))
   || mode.value === 'create'
+  || mode.value === 'voice'
+  || picking.value !== null
+  || voiceAmount.value
   || saver.value.state.value === 'uncertain'
   || saver.value.state.value === 'failed'))
 useUnsavedChanges(dirty)
@@ -165,7 +182,14 @@ function select(item: FoodSearchItem): void {
   if (retired.value) {
     return
   }
+  // Choosing a food for a voice row puts it in that row instead of opening the amount form.
+  if (picking.value !== null) {
+    pickFor(picking.value, item)
+    return
+  }
   startForm()
+  voiceAmount.value = false
+  voiceMl.value = false
   selected.value = item
   // A per-portion food is logged in portions, and one portion is the default.
   amount.value = { gramsText: '', fraction: defaultFraction(item) }
@@ -405,13 +429,162 @@ onBeforeUnmount(() => {
   window.removeEventListener('offline', onOnlineChange)
 })
 
+// ---- voice entry (design item 77) -------------------------------------------------------------
+
+/**
+ * The day screen opens this screen with the server's answer in the history state. It is read once
+ * (and removed, so a reload or a later visit doesn't bring it back) and resolved against the
+ * foods on this device: one matched item opens the amount form with the food and amount filled,
+ * anything else opens the list. Nothing is saved until the user saves.
+ */
+onMounted(async () => {
+  const state = window.history.state as { voice?: string } | null
+  if (!state?.voice) {
+    return
+  }
+  let view: EntryTextView
+  try {
+    view = JSON.parse(state.voice) as EntryTextView
+  } catch {
+    return
+  }
+  window.history.replaceState({ ...state, voice: undefined }, '')
+  const rows = await resolveVoiceRows(view)
+  // The screen was left, or the user started something else, while the foods were looked up.
+  if (retired.value || mode.value !== 'search' || rows.length === 0) {
+    return
+  }
+  const [only] = rows
+  if (rows.length === 1 && only.food) {
+    startForm()
+    selected.value = only.food
+    amount.value = only.amount
+    voiceAmount.value = true
+    voiceMl.value = only.mlAsGrams
+    mode.value = 'amount'
+    return
+  }
+  voiceList.value = rows
+  voiceRun++
+  mode.value = 'voice'
+})
+
+/** "Change food" and "Find food": the search, with the spoken name typed in for a row without a food. */
+function startPick(index: number): void {
+  const row = voiceList.value[index]
+  if (retired.value || !row) {
+    return
+  }
+  closeRecognition()
+  closeBarcode()
+  picking.value = index
+  mode.value = 'search'
+  query.value = row.food ? '' : row.spokenName
+  void Promise.resolve().then(() => searchBox.value?.focus())
+}
+
+function pickFor(index: number, item: FoodSearchItem): void {
+  const rows = [...voiceList.value]
+  const row = rows[index]
+  picking.value = null
+  if (row) {
+    // A new food starts with the add form's default amount; the spoken unit no longer applies.
+    rows[index] = { ...row, food: item, amount: defaultAmount(item), mlAsGrams: false }
+    voiceList.value = rows
+  }
+  mode.value = 'voice'
+}
+
+/** Back from the search to the list, with the row unchanged. */
+function stopPick(): void {
+  picking.value = null
+  mode.value = 'voice'
+}
+
+function updateRow(index: number, row: VoiceRow): void {
+  const rows = [...voiceList.value]
+  rows[index] = row
+  voiceList.value = rows
+  voiceError.value = null
+}
+
+function removeRow(index: number): void {
+  voiceList.value = voiceList.value.filter((_, i) => i !== index)
+  voiceError.value = null
+}
+
+function goToDay(): void {
+  void router.push(date.value === todayLocal() ? { name: 'today' } : { name: 'day', params: { date: date.value } })
+}
+
+/** Cancel: everything from the voice entry is dropped and nothing is saved. */
+function cancelVoice(): void {
+  if (voiceSaving.value) {
+    return
+  }
+  voiceRun++
+  voiceList.value = []
+  picking.value = null
+  mode.value = 'search'
+  goToDay()
+}
+
+/**
+ * Save all: every row with a food is logged for the viewed day through the normal entry path
+ * (the device's store and the outbox), each under its own entry id; rows without a food are not
+ * saved. A saved row leaves the list, so a retry after an error saves only the rest.
+ */
+async function saveAll(): Promise<void> {
+  if (busy.value || voiceSaving.value) {
+    return
+  }
+  const foodRows = voiceList.value.filter((r) => r.food)
+  if (foodRows.length === 0 || foodRows.some((r) => rowAmount(r.food!, r.amount) == null)) {
+    voiceError.value = 'Enter an amount for every food, or remove it.'
+    return
+  }
+  voiceSaving.value = true
+  voiceError.value = null
+  const mine = voiceRun
+  let saved = 0
+  try {
+    for (const row of foodRows) {
+      // A left screen or a discarded list saves nothing more.
+      if (retired.value || mine !== voiceRun) {
+        return
+      }
+      await createEntry({ id: row.id, date: date.value, foodId: row.food!.id, newFood: null, ...rowAmount(row.food!, row.amount)! })
+      saved++
+      voiceList.value = voiceList.value.filter((r) => r.id !== row.id)
+    }
+  } catch (e) {
+    if (mine !== voiceRun) {
+      return
+    }
+    const detail = e instanceof ApiError ? Object.values(e.fieldErrors).flat()[0] ?? e.message : null
+    const reason = detail ? `: ${detail}` : '.'
+    voiceError.value = saved > 0 ? `${saved} saved; the rest is not saved${reason}` : `Not saved${reason}`
+    return
+  } finally {
+    voiceSaving.value = false
+  }
+  if (retired.value || mine !== voiceRun) {
+    return
+  }
+  voiceList.value = []
+  mode.value = 'search'
+  show(saved === 1 ? 'Saved' : `Saved ${saved} entries`)
+  goToDay()
+}
+
 /**
  * Enter in the search box: when the finished search found nothing and shows "Create '<text>'",
  * it opens the create form exactly as tapping that row does. With results, Enter does nothing new.
  */
 function onSearchEnter(): void {
   // While a photo is read or its result is shown, the list is replaced and Enter does nothing.
-  if (recognition.value || barcode.value) {
+  // While a food is chosen for a voice row, nothing is created.
+  if (recognition.value || barcode.value || picking.value !== null) {
     return
   }
   if (createText.value) {
@@ -423,6 +596,14 @@ function backToSearch(): void {
   if (retired.value) {
     return
   }
+  // Back stays put while Save all writes; the list can be left once it has finished.
+  if (voiceSaving.value) {
+    return
+  }
+  // The voice list is dropped as a whole: nothing from it was saved.
+  if (mode.value === 'voice' && voiceList.value.length > 0 && !window.confirm('Discard the foods from your voice entry?')) {
+    return
+  }
   // Leaving drops this form and its entry id; a later save of the same food would get a new id.
   const question = leaveWarning(saver.value.state.value)
   if (question !== null && !window.confirm(question)) {
@@ -430,6 +611,10 @@ function backToSearch(): void {
   }
   // The user chose to leave, so the attempt stops here instead of acting on the search screen.
   saver.value.discard()
+  voiceRun++
+  voiceList.value = []
+  voiceAmount.value = false
+  voiceMl.value = false
   mode.value = 'search'
   selected.value = null
   void Promise.resolve().then(() => searchBox.value?.focus())
@@ -546,7 +731,8 @@ function retry(): void {
 <template>
   <main class="page">
     <header class="page-header">
-      <button v-if="mode !== 'search'" type="button" class="btn btn-icon" aria-label="Back to search" :disabled="retired" @click="backToSearch">←</button>
+      <button v-if="picking !== null" type="button" class="btn btn-icon" aria-label="Back to the voice list" :disabled="retired" @click="stopPick">←</button>
+      <button v-else-if="mode !== 'search'" type="button" class="btn btn-icon" aria-label="Back to search" :disabled="retired || voiceSaving" @click="backToSearch">←</button>
       <RouterLink v-else class="btn btn-icon" aria-label="Back to the day" :to="date === todayLocal() ? { name: 'today' } : { name: 'day', params: { date } }">←</RouterLink>
       <h1>Add · {{ dateLabel(date) }}</h1>
     </header>
@@ -554,8 +740,12 @@ function retry(): void {
     <RetiredNotice v-if="retired" />
 
     <template v-if="mode === 'search'">
+      <p v-if="picking !== null" class="muted" data-test="voice-picking">
+        Choose the food for “{{ voiceList[picking]?.spokenName }}”.
+        <button type="button" class="btn btn-small" :disabled="retired" data-test="voice-pick-cancel" @click="stopPick">Back to the list</button>
+      </p>
       <SearchBox ref="searchBox" v-model="query" autofocus :disabled="retired" @enter="onSearchEnter">
-        <template #camera>
+        <template v-if="picking === null" #camera>
           <CameraButton :enabled="recognitionEnabled" :disabled="retired" @start="closeBarcode" @photo="onPhoto" />
           <BarcodeButton :disabled="retired" @start="startScan" @code="onBarcode" @type="backToTyping" />
         </template>
@@ -586,9 +776,9 @@ function retry(): void {
         </p>
         <FoodResultList
           :items="results"
-          :create-text="createText"
+          :create-text="picking === null ? createText : null"
           :marks="foodMarks"
-          :barcode="typedBarcode"
+          :barcode="picking === null ? typedBarcode : null"
           :online="online"
           @select="select"
           @toggle-favorite="toggleFavorite"
@@ -603,11 +793,25 @@ function retry(): void {
     </template>
 
     <template v-else-if="mode === 'amount' && selected">
+      <p v-if="voiceAmount" class="muted" data-test="voice-note">From your voice: check the amount, then save.</p>
+      <p v-if="voiceAmount && voiceMl" class="muted" data-test="voice-ml">ml counted as g</p>
       <AmountPanel v-model="amount" :food="selected" :busy="busy" :errors="amountErrors" @save="saveAmount">
         <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="retry" />
       </AmountPanel>
       <RouterLink class="btn btn-small" :to="{ name: 'food', params: { id: selected.id } }">Edit food</RouterLink>
     </template>
+
+    <VoiceEntryList
+      v-else-if="mode === 'voice'"
+      :rows="voiceList"
+      :busy="busy || voiceSaving"
+      :error="voiceError"
+      @update="updateRow"
+      @remove="removeRow"
+      @change="startPick"
+      @save="saveAll"
+      @cancel="cancelVoice"
+    />
 
     <template v-else-if="mode === 'create'">
       <FoodForm

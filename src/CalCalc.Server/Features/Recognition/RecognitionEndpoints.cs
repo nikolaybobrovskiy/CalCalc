@@ -57,6 +57,7 @@ public static partial class RecognitionEndpoints
 
         app.MapPost("/api/recognitions", RecognizeAsync).DisableAntiforgery();
         app.MapPost("/api/recognitions/by-name", EstimateByNameAsync);
+        app.MapPost("/api/recognitions/entry-text", EntryTextAsync);
 
         app.MapGet("/api/health/hermes", async (HermesOptions options, HermesClient client, CancellationToken cancellationToken) =>
         {

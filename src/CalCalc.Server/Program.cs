@@ -4,6 +4,7 @@ using CalCalc.Server.Features.Entries;
 using CalCalc.Server.Features.Foods;
 using CalCalc.Server.Features.Health;
 using CalCalc.Server.Features.Manufacturers;
+using CalCalc.Server.Features.Mcp;
 using CalCalc.Server.Features.OpenFoodFacts;
 using CalCalc.Server.Features.Recognition;
 using CalCalc.Server.Features.Sync;
@@ -12,6 +13,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting.WindowsServices;
+using ModelContextProtocol;
 using Serilog;
 
 // A Windows service starts in System32, so the content root (appsettings, wwwroot)
@@ -95,12 +97,27 @@ builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<OpenFoodFactsRateLimit>();
 builder.Services.AddHttpClient<OpenFoodFactsClient>(http => http.Timeout = Timeout.InfiniteTimeSpan);
 
+// Read-only MCP endpoint /mcp for Hermes (design item 77): the tools search_foods and
+// recent_entries. Off (404) unless Mcp:Token is set; McpTokenMiddleware checks the Bearer token.
+// Stateless: every request stands alone, so no session is kept between Hermes calls.
+builder.Services.AddSingleton(sp => McpOptions.FromConfiguration(sp.GetRequiredService<IConfiguration>()));
+// Enums as names, and Cyrillic food names as they are (JSON escaping still quotes them safely).
+var mcpJson = new System.Text.Json.JsonSerializerOptions(McpJsonUtilities.DefaultOptions)
+{
+    Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+};
+mcpJson.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+builder.Services.AddMcpServer()
+    .WithHttpTransport(options => options.Stateless = true)
+    .WithTools<CalCalcTools>(mcpJson);
+
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 
 app.UseMiddleware<ApiVersionMiddleware>();
+app.UseMiddleware<McpTokenMiddleware>();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -113,11 +130,12 @@ app.MapDayEndpoints();
 app.MapSyncEndpoints();
 app.MapRecognitionEndpoints();
 app.MapOpenFoodFactsEndpoints();
+app.MapMcp(McpTokenMiddleware.Path.Value!);
 
-// Front-end routes fall back to index.html; unknown /api paths stay 404. Paths that
+// Front-end routes fall back to index.html; unknown /api and /mcp paths stay 404. Paths that
 // look like files (sw.js, assets) are left to the static files middleware, so a
 // missing file is a 404 and not index.html.
-app.MapFallbackToFile("{*path:nonfile:regex(^(?!api(/|$)).*$)}", "index.html");
+app.MapFallbackToFile("{*path:nonfile:regex(^(?!(api|mcp)(/|$)).*$)}", "index.html");
 
 await app.RunAsync();
 

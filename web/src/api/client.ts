@@ -1,6 +1,8 @@
 // HTTP layer: a fetch wrapper that sends the API version header, reloads the page when the
 // server says this bundle is out of date, and turns errors into one ApiError shape.
 import type {
+  EntryTextRequest,
+  EntryTextView,
   EntryUpdate,
   EstimateRequest,
   EstimateView,
@@ -237,6 +239,9 @@ export const recognize = async (image: Blob, signal?: AbortSignal): Promise<Reco
 /** Asks Hermes for typical values of the named food (design item 75); the server writes nothing. */
 export const estimateByName = async (food: EstimateRequest, signal?: AbortSignal): Promise<EstimateView> =>
   (await request<EstimateView>('POST', '/api/recognitions/by-name', food, signal)).data
+/** Voice entry (design item 77): Hermes matches the spoken text to the user's foods; the server writes nothing. */
+export const entryText = async (body: EntryTextRequest, signal?: AbortSignal): Promise<EntryTextView> =>
+  (await request<EntryTextView>('POST', '/api/recognitions/entry-text', body, signal)).data
 
 // Open Food Facts lookup (design: Barcodes)
 

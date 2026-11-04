@@ -24,7 +24,7 @@ public sealed record ProposalValidation(RecognitionProposal? Proposal, string? E
 /// </summary>
 public static partial class ProposalValidator
 {
-    private static readonly JsonDocumentOptions DocumentOptions = new()
+    internal static readonly JsonDocumentOptions DocumentOptions = new()
     {
         AllowDuplicateProperties = false,
         CommentHandling = JsonCommentHandling.Disallow,
@@ -163,7 +163,7 @@ public static partial class ProposalValidator
     }
 
     /// <summary>False when the property is present with a type other than string or null.</summary>
-    private static bool TryString(JsonElement root, string property, out string? value)
+    internal static bool TryString(JsonElement root, string property, out string? value)
     {
         value = null;
         if (!root.TryGetProperty(property, out var element) || element.ValueKind == JsonValueKind.Null)
@@ -181,7 +181,7 @@ public static partial class ProposalValidator
     }
 
     /// <summary>False when the property is present with a type other than number or null, or does not fit a decimal.</summary>
-    private static bool TryNumber(JsonElement root, string property, out decimal? value)
+    internal static bool TryNumber(JsonElement root, string property, out decimal? value)
     {
         value = null;
         if (!root.TryGetProperty(property, out var element) || element.ValueKind == JsonValueKind.Null)
@@ -200,5 +200,5 @@ public static partial class ProposalValidator
 
     /// <summary>The whole answer is one fenced block: <c>```json</c> or <c>```</c>, a line break, the body, <c>```</c>.</summary>
     [GeneratedRegex(@"\A```(?:json)?[ \t]*\r?\n(?<body>.*?)\r?\n?```\z", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
-    private static partial Regex FencedBlock();
+    internal static partial Regex FencedBlock();
 }

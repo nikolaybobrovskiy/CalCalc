@@ -27,6 +27,12 @@ public sealed class HermesOptions
     /// <summary>How long CalCalc waits for an answer. It does not stop the run in Hermes.</summary>
     public int TimeoutSeconds { get; init; } = 60;
 
+    /// <summary>
+    /// How long CalCalc waits for a voice entry answer (design item 77). Longer than
+    /// <see cref="TimeoutSeconds"/>, because Hermes calls the CalCalc tools in several model steps.
+    /// </summary>
+    public int EntryTextTimeoutSeconds { get; init; } = 120;
+
     public int MaxImageBytes { get; init; } = 2_000_000;
 
     /// <summary>All four settings are present and the base URL is usable.</summary>
@@ -84,9 +90,9 @@ public sealed class HermesOptions
                 return "Hermes:BaseUrl is not an absolute http(s) URL.";
             }
 
-            if (TimeoutSeconds <= 0 || MaxImageBytes <= 0)
+            if (TimeoutSeconds <= 0 || EntryTextTimeoutSeconds <= 0 || MaxImageBytes <= 0)
             {
-                return "Hermes:TimeoutSeconds and Hermes:MaxImageBytes must be greater than zero.";
+                return "Hermes:TimeoutSeconds, Hermes:EntryTextTimeoutSeconds and Hermes:MaxImageBytes must be greater than zero.";
             }
 
             return null;

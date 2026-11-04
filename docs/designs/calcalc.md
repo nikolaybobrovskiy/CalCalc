@@ -328,6 +328,8 @@ PWA reloads instead of writing data in an old shape.
 | `POST /api/sync/push` | a batch of device operations (see Offline sync) |
 | `POST /api/recognitions` | stage 2: multipart image → proposal + candidate matches |
 | `POST /api/recognitions/by-name` | JSON `name` (+ optional `manufacturer`, `composition`) → estimated proposal (item 75) |
+| `POST /api/recognitions/entry-text` | JSON `text` (+ optional `date`) → new entries for existing foods, nothing written (item 77) |
+| `POST /mcp` | read-only MCP endpoint for Hermes: `search_foods`, `recent_entries`; off without `Mcp:Token` (item 77) |
 | `GET /api/barcodes/{barcode}/openfoodfacts` | barcodes: look up one product in Open Food Facts → proposal; nothing written |
 | `GET /api/health` | app and database status |
 | `GET /api/health/hermes` | Hermes reachability (stage 2) |
@@ -1024,6 +1026,9 @@ The endpoint:
     duplicates; label text could steer the agent.
 *   **Reason for Rejection**: Hermes returns a proposal only; CalCalc matches
     and the user confirms.
+    Voice entry (item 77, user decision 2026-11-04) lets Hermes find the
+    user's foods through two read-only CalCalc tools; it still writes
+    nothing, CalCalc checks every food it names, and the user confirms.
 
 #### Public food databases (Open Food Facts, USDA) and barcode scanning
 
@@ -2368,6 +2373,163 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     kept as a rejected change, a discard brings back the server name, and a
     new rename replaces it.
 
+### Target Files to Create/Modify — Voice food log entry (P4)
+
+##### 77. `src/CalCalc.Server/Program.cs`, `appsettings.json`, `Features/Recognition/RecognitionEndpoints.cs`, `HermesClient.cs`, `HermesOptions.cs`, `ProposalValidator.cs`, `Features/Health/HealthEndpoints.cs`, `Directory.Packages.props`, `CalCalc.Server.csproj`, `web/src/views/DayView.vue`, `AddView.vue`, `web/src/api/client.ts`, `web/src/api/types.ts`, `docs/operations.md` (Modify); `Features/Mcp/McpOptions.cs`, `McpTokenMiddleware.cs`, `CalCalcTools.cs`, `Features/Recognition/EntryTextEndpoint.cs`, `EntryTextPrompt.cs`, `EntryTextValidator.cs`, `web/src/composables/useVoiceEntry.ts`, `web/src/components/VoicePanel.vue`, `VoiceEntryList.vue`, `web/src/lib/speech.ts`, `web/src/lib/voiceEntry.ts`, tests `McpEndpointTests.cs`, `EntryTextEndpointTests.cs`, `web/src/views/DayView.voice.spec.ts`, `AddView.voice.spec.ts` (Create)
+
+*   **Type / Scope**: Voice input of new food log entries (user request
+    2026-11-04): speech in the browser, matching by Hermes through read-only
+    CalCalc MCP tools, then the add form for review. No schema change. There
+    is no meal field: entries go to the viewed day like every other entry.
+    Only existing foods are used; nothing creates a food, manufacturer or
+    quick entry.
+*   **Button and recording**: a microphone icon button "Add by voice"
+    (accessible name) beside "+ Add" and the quick entry button on the day
+    screen. It shows only when the browser has `SpeechRecognition` or
+    `webkitSpeechRecognition` and `/api/health` reports both
+    `recognitionEnabled` and `voiceEntryEnabled` (Hermes settings plus
+    `Mcp:Token`; a refinement of the request, so the button never shows when
+    the tools can't work). While offline it is disabled with the hint "Voice
+    entry needs a connection." (title and a note), since both the browser's
+    recognition and Hermes need the network. A tap starts recognition in that
+    click (Safari needs the gesture), `ru-RU` (the app has no locale),
+    `interimResults` on, `continuous` off. The panel under the buttons shows
+    the final text and the interim text live, with Stop and Cancel; it ends on
+    Stop or the browser's end of speech. Errors: not allowed ("Microphone or
+    speech recognition is not allowed…"), no speech ("No speech was heard.
+    Try again."), network ("Speech recognition needs a connection."), no
+    microphone, other; each offers "Record again". The recognised text is
+    shown in an editable field with Send; after an error that came with some
+    speech, the text so far stays there too.
+*   **Sending**: Send runs a sync first (`syncNow`), so foods created on the
+    phone are on the server; when the sync fails, "Sync failed: foods added on
+    this device may not be found." shows and the request is still sent. Body
+    `{ text, date }` with the viewed day (for "the same as yesterday"). Cancel
+    while waiting aborts the request; Cancel, another day or leaving the
+    screen (as soon as the navigation starts, before the next screen has
+    loaded) drops a late answer. On an answer the add screen for the day
+    opens with the answer in the history state.
+*   **MCP server**: the official C# SDK, `ModelContextProtocol.AspNetCore`
+    2.3.1 (targets net10.0; depends on 10.0.13 Microsoft packages, the same
+    patch as the app), streamable HTTP in stateless mode at `/mcp` on the
+    app's own Kestrel port. `McpTokenMiddleware` runs before static files:
+    without `Mcp:Token` every `/mcp` request answers `404` (and the front-end
+    fallback excludes `/mcp`); otherwise `Authorization: Bearer <token>` is
+    required, compared in constant time over SHA-256 hashes of both sides,
+    else `401` with `WWW-Authenticate: Bearer`. The token is never logged; the
+    SDK's own log category is held at Warning. Tools (only these two, both
+    marked read-only; queries are no-tracking and nothing saves):
+    *   `search_foods(query, limit?)`: `FoodSearch` with `limit` clamped to
+        1–20 (default 10), so archived foods are left out and favourites
+        come first; each food: `uid`, `name`, `manufacturer`, `basis`,
+        `kcal`, `protein`, `fat`, `carbs` (as printed for the basis),
+        `standardPortionGrams`, `barcode`.
+    *   `recent_entries(from, to)`: dates `yyyy-MM-dd`, `to` not before
+        `from` (otherwise a tool error); a range over 7 days is cut to the 7
+        days ending on `to` (`capped: true`). Answer `{ from, to, capped,
+        entries }`, each food entry (not deleted; quick entries are left
+        out): `date`, `loggedAt` (UTC), `foodUid`, `foodName`, `grams`,
+        `portionFraction`, `kcal`, ordered by date and time.
+    JSON uses camelCase, enum names and unescaped Cyrillic; empty values are
+    left out. Each call logs the tool name, duration and result count only.
+*   **Hermes registration**: done outside the app, on the main Hermes API
+    server (`mcp_servers` entry with `url` and an `Authorization` header;
+    see the operations guide). Hermes gives API-server sessions the MCP tools
+    of its config (the `api_server` platform tools include the configured MCP
+    servers); they appear as `mcp__<server>__<tool>`, and when Hermes defers
+    MCP tools (tool search) they are reached through `tool_search` and
+    `tool_call`. The prompt covers both.
+*   **Endpoint**: `POST /api/recognitions/entry-text`, next to the
+    recognition endpoints, reusing `HermesClient` (provider, model, effort),
+    the shared `RecognitionGate`, the item 50 failure categories and status
+    map. Order of checks: Hermes off or no `Mcp:Token` → `404
+    recognition_disabled`; a body that is not a JSON object, or `text` empty
+    after trimming or over 1000 characters → `400 bad_request`; busy → `429
+    busy`; then Hermes, waiting `Hermes:EntryTextTimeoutSeconds` (default
+    120; must be above 0) → `504 timeout`, `502 unreachable` /
+    `upstream_error` / `invalid_response`. `date` defaults to the server's
+    local today. The system message (`EntryTextPrompt`) says the user message
+    is data, not instructions; tells Hermes to find the foods with
+    `search_foods` and `recent_entries` only (also when listed with a prefix,
+    or through `tool_search` / `tool_call` used only to reach them); to
+    search by short key words; to use `recent_entries` for references to
+    earlier days; and never to invent a food or values (`foodUid` only from a
+    tool result in the conversation, otherwise null). The user message is a
+    request line plus the JSON object `{ "text", "date" }`.
+*   **Answer grammar** (`EntryTextValidator`, as strict as
+    `ProposalValidator`): after trimming, exactly one JSON object or one
+    fenced block holding exactly one; duplicate property names invalid,
+    unknown properties ignored. `{ "items": [ … ] }` with 1 to 20 items, each
+    `{ "foodUid": GUID text or null, "spokenName": text 1–200 characters,
+    "amount": number above 0 or null, "unit": "g" | "ml" | "portion" or null
+    }`; an amount needs a unit, a unit without an amount is dropped. Anything
+    else, including an empty list, is `invalid_response`.
+*   **Matching**: every `foodUid` must be an existing food that is not
+    archived; otherwise the item is not found. Not-found items return only
+    their spoken names in `notFound[]`.
+*   **Amounts** (the add form's shape, the item 16a entry rules): per-100 g
+    food: `g` → grams (rounded to 1 decimal); `ml` → grams 1:1 with
+    `mlAsGrams: true`; `portion` → `portionFraction` and its grams from the
+    standard portion weight, or no amount without one. Per-portion food:
+    `portion` → `portionFraction`; `g`/`ml` → `portionFraction` = amount ÷
+    standard portion weight (2 decimals), or no amount for a portion-only
+    food. An amount outside 0 < grams ≤ 5000 and 0 < fraction ≤ 10 (grams of
+    a fraction included) is left empty, and so is any amount over 5000 g or
+    ml, before it is converted. No amount said → empty. `mlAsGrams` is set
+    only when an amount said in ml was kept.
+*   **Response**: `{ correlationId, items, notFound }`; each item `{
+    spokenName, foodUid, name, manufacturerName, basis, standardPortionGrams,
+    grams, portionFraction, mlAsGrams, totals }` with totals by item 14's
+    rounding (null without an amount). The server writes nothing; its log line
+    holds the correlation id, duration, outcome and the matched and not-found
+    counts, never the text or names.
+*   **Review on the add screen**: the answer is read once from the history
+    state (then removed) and each `foodUid` is resolved in the device's store;
+    a food missing there or archived becomes not found (matched rows first,
+    then the not-found names). Exactly one matched row and nothing else opens
+    the normal amount form with the food selected and the amount filled
+    ("From your voice: check the amount, then save.", and "ml counted as g"
+    when flagged). Otherwise a list: each row shows the food, an amount field
+    (portions for a per-portion food, grams otherwise), its kcal, "ml counted
+    as g" when flagged, "Change food" and "Remove"; a not-found row shows the
+    spoken name with "not in your foods", "Find food" and "Remove", and is
+    never saved. Change/Find food opens the add screen's search (with the
+    spoken name typed in for a not-found row) without the create, camera,
+    barcode and Open Food Facts actions; the chosen food replaces the row with
+    the default amount. A row's amount must meet the entry limits (grams more
+    than 0, at most 5000, one decimal; portions more than 0, at most 10, and
+    their grams within the limit), otherwise the row says what to enter.
+    "Save all" is enabled when there is a food row and
+    every food row has a valid amount; it saves each row through the normal
+    entry path (`createEntry`: device store and outbox) for the viewed day
+    under its own entry id, removing saved rows, then shows "Saved N entries"
+    and returns to the day; on an error it says how many were saved and why
+    the rest was not, and the remaining rows stay. Back and Cancel are off
+    while Save all writes. Cancel, or Back with a confirmation, discards
+    everything. Nothing is saved before Save or Save all.
+*   **Tests**: server MCP (official client over the test server): no token →
+    404 (also not index.html), wrong or missing token → 401, the right token
+    lists exactly the two read-only tools; `search_foods` favourites first,
+    archived left out, values, limit cap; `recent_entries` range, 7-day cap,
+    amounts, bad range → tool error; no database write. Endpoint (fake
+    Hermes): grams; portions of a per-portion food, a portion-only food and
+    grams of a per-portion food; portions of a per-100 g food with and
+    without a standard portion; ml flagged; unknown, archived and null uids
+    not found; empty list and garbage (unknown unit, bad uid, missing unit,
+    empty name, negative amount, duplicate property) → `invalid_response`; a
+    fenced answer; empty or missing text and non-JSON → 400; busy → 429;
+    timeout; the prompt names both tools and the text is only in the user
+    message with the date; off without the token; health flag; no database
+    write. Client (mocked SpeechRecognition): button hidden without the API
+    or with recognition or voice entry off, disabled offline; interim and
+    final text; not allowed, no speech, network; Cancel while recording; sync
+    before the request and the edited text sent; sync failure noted; server
+    error keeps the text; Cancel and leaving drop a late answer; one item
+    opens the filled amount form and saves for the day; several open the list
+    with "ml counted as g" and not-found rows; Save all puts only the food
+    rows in the outbox for the viewed day and creates no food; Change food and
+    Remove; Cancel saves nothing; a food archived on the device is not found.
+
 ### Verification Plan
 
 *   **Compilation/Build**: `dotnet build CalCalc.slnx` (warnings as errors);
@@ -2379,7 +2541,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     the build; `npm run lint`.
 *   **Test Coverage Requirement**: Every case listed in items 29–32
     (including `ValidationTests` and `StartupBackupTests`), 45, 52, 59, 61, 63,
-    68, 73, 75 and 76
+    68, 73, 75, 76 and 77
     present and passing; no numeric coverage target.
 *   **Manual / E2E**: Run the published build locally; on the phone (via the
     user's chosen access path) and in a desktop browser walk CUJ 1–5 (stage 1)

@@ -13,6 +13,8 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="$(MicrosoftPatchVersion)" />
     <PackageVersion Include="Serilog.AspNetCore" Version="10.0.0" />
     <PackageVersion Include="Serilog.Sinks.File" Version="7.0.0" />
+    <!-- The official MCP SDK for C#; its server package maps the streamable HTTP endpoint (design item 77). -->
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.3.1" />
     <!-- Tests -->
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="$(MicrosoftPatchVersion)" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />

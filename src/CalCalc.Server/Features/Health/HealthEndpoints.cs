@@ -1,4 +1,5 @@
 using CalCalc.Server.Data;
+using CalCalc.Server.Features.Mcp;
 using CalCalc.Server.Features.OpenFoodFacts;
 using CalCalc.Server.Features.Recognition;
 using CalCalc.Server.Infrastructure;
@@ -9,8 +10,10 @@ namespace CalCalc.Server.Features.Health;
 /// <summary>
 /// <c>RecognitionEnabled</c>: the Hermes settings are complete, so the client shows the camera button.
 /// <c>OpenFoodFactsEnabled</c>: the Open Food Facts lookup by barcode is on.
+/// <c>VoiceEntryEnabled</c>: the Hermes settings and <c>Mcp:Token</c> are set, so voice entry can
+/// work (design item 77).
 /// </summary>
-public sealed record HealthView(string Status, int ApiVersion, string Database, bool RecognitionEnabled, bool OpenFoodFactsEnabled);
+public sealed record HealthView(string Status, int ApiVersion, string Database, bool RecognitionEnabled, bool OpenFoodFactsEnabled, bool VoiceEntryEnabled);
 
 public static partial class HealthEndpoints
 {
@@ -22,10 +25,11 @@ public static partial class HealthEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapGet("/api/health", async (HttpContext context, HermesOptions hermes, OpenFoodFactsOptions openFoodFacts) =>
+        app.MapGet("/api/health", async (HttpContext context, HermesOptions hermes, OpenFoodFactsOptions openFoodFacts, McpOptions mcp) =>
         {
             var database = await CheckDatabaseAsync(context.RequestServices, context.RequestAborted);
-            return TypedResults.Ok(new HealthView("ok", ApiVersion.Current, database, hermes.Enabled, openFoodFacts.IsOn));
+            return TypedResults.Ok(new HealthView("ok", ApiVersion.Current, database, hermes.Enabled, openFoodFacts.IsOn,
+                hermes.Enabled && mcp.Enabled));
         });
 
         return app;

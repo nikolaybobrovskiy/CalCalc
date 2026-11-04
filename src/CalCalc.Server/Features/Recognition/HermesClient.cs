@@ -92,7 +92,7 @@ public sealed partial class HermesClient(HttpClient http, HermesOptions options,
                 },
             },
         ];
-        return await CompleteAsync(messages, cancellationToken);
+        return await CompleteAsync(messages, options.TimeoutSeconds, cancellationToken);
     }
 
     /// <summary>
@@ -109,11 +109,30 @@ public sealed partial class HermesClient(HttpClient http, HermesOptions options,
             new { role = "system", content = EstimatePrompt.System },
             new { role = "user", content = userText },
         ];
-        return await CompleteAsync(messages, cancellationToken);
+        return await CompleteAsync(messages, options.TimeoutSeconds, cancellationToken);
     }
 
-    /// <summary>Sends one chat completion with the configured provider, model and effort.</summary>
-    private async Task<HermesResult> CompleteAsync(object[] messages, CancellationToken cancellationToken)
+    /// <summary>
+    /// Turns the spoken text of a voice entry into entry items (design item 77). The system message
+    /// is <see cref="EntryTextPrompt.System"/>; <paramref name="userText"/> is the whole user
+    /// message. Hermes finds the foods with the CalCalc MCP tools, so the wait is
+    /// <see cref="HermesOptions.EntryTextTimeoutSeconds"/>. Success and failure work as in
+    /// <see cref="RecognizeAsync"/>.
+    /// </summary>
+    public async Task<HermesResult> EntryTextAsync(string userText, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userText);
+
+        object[] messages =
+        [
+            new { role = "system", content = EntryTextPrompt.System },
+            new { role = "user", content = userText },
+        ];
+        return await CompleteAsync(messages, options.EntryTextTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>Sends one chat completion with the configured provider, model and effort; waits at most <paramref name="timeoutSeconds"/>.</summary>
+    private async Task<HermesResult> CompleteAsync(object[] messages, int timeoutSeconds, CancellationToken cancellationToken)
     {
         var body = new
         {
@@ -126,7 +145,7 @@ public sealed partial class HermesClient(HttpClient http, HermesOptions options,
         };
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         try
         {

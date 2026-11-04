@@ -17,6 +17,7 @@ development (`dotnet run`), not by the installed service.
 | `Backup:Keep` | `30` | Number of daily backup copies kept |
 | `Serilog:MinimumLevel` | `Information` | Log levels |
 | `Hermes:BaseUrl`, `Hermes:ApiKey`, `Hermes:Provider`, `Hermes:Model` | empty | Label photos through Hermes; see [Label photos (Hermes)](#label-photos-hermes) |
+| `Mcp:Token` | empty | Turns on the read-only MCP endpoint `/mcp` for voice entry; see [Voice entry](#voice-entry) |
 | `OpenFoodFacts:Enabled`, `OpenFoodFacts:ContactEmail` | `true`, empty | Barcode lookup in Open Food Facts; see [Barcodes and Open Food Facts](#barcodes-and-open-food-facts) |
 
 A relative `Storage:DataFolder` or `Backup:Folder` is resolved against the install
@@ -116,6 +117,7 @@ for the call only.
 | `Hermes:Model` | empty | The model Hermes uses; it must read images |
 | `Hermes:ReasoningEffort` | empty | Optional reasoning effort for the call, for example `medium`; empty uses the Hermes default |
 | `Hermes:TimeoutSeconds` | `60` | How long the app waits for an answer |
+| `Hermes:EntryTextTimeoutSeconds` | `120` | How long the app waits for a voice entry answer; longer, because Hermes calls the CalCalc tools in several steps |
 | `Hermes:MaxImageBytes` | `2000000` | Largest photo the server accepts; the phone always shrinks photos to at most 2 MB before sending, whatever this setting says |
 
 Label photos are on only when `BaseUrl`, `ApiKey`, `Provider` and `Model` are all
@@ -208,6 +210,87 @@ disabled while the name is empty or the phone is offline. The filled values are 
 "AI estimate" and the food's source becomes `Estimate`; nothing is saved until you
 check them and save. The server writes nothing, and its log line has only the
 correlation id, duration and outcome, never the name.
+
+### Voice entry
+
+The day screen has a microphone button "Add by voice" next to "+ Add" and the quick
+entry button. Tap it and say what you ate, for example "творог двести грамм и стакан
+кефира"; the text shows while you speak. Stop (or a pause) ends the recording, and the
+text can be corrected before Send. The app then syncs (so foods created on the phone
+are on the server; if the sync fails it says so and still sends) and posts the text
+with the viewed day to `POST /api/recognitions/entry-text`. Hermes finds your foods
+through the CalCalc MCP tools below and answers with entries; the server checks every
+food against the database and converts the amounts. The add screen then opens with the
+result: one food opens the usual amount form, filled; several open a list where each
+row can be changed, removed or given another of your foods, then "Save all". A food
+that is not among your foods shows "not in your foods" and is never saved; voice entry
+never creates a food, manufacturer or quick entry. Millilitres are counted as grams
+("ml counted as g"). Nothing is saved until you save, and Cancel drops everything.
+
+Requirements:
+
+- **Browser.** Speech recognition is the browser's own: Safari on the iPhone (also in
+  the installed app) or Chrome on the desktop. It needs a connection and a page served
+  over HTTPS (the Tailscale Funnel address) or `localhost`. Safari asks for microphone
+  and speech recognition permission the first time; if they were refused, allow them in
+  Settings → Safari (or for the site) and try again. The button is hidden in a browser
+  without speech recognition and disabled while offline.
+- **Server.** The Hermes settings above, and `Mcp:Token`. `GET /api/health` shows
+  `"voiceEntryEnabled": true` when both are set; without the token the button is
+  hidden and the endpoint answers `404 recognition_disabled`.
+- **Hermes.** The CalCalc MCP server registered on the Hermes API server (below).
+
+It uses the same one-at-a-time limit as label photos (`429 busy`) and the error
+categories above; `invalid_response` means the answer was not a usable list of
+entries, and `timeout` comes after `Hermes:EntryTextTimeoutSeconds`. An empty text, or
+one over 1000 characters, gives `400 bad_request`. The server writes nothing, and its
+log line has only the correlation id, duration, outcome and the numbers of matched and
+not-found foods, never the text or food names.
+
+#### MCP endpoint
+
+CalCalc serves a read-only MCP endpoint (streamable HTTP) at `/mcp` on its own port. It
+is off, answering `404`, until `Mcp:Token` is set; then every request needs
+`Authorization: Bearer <token>`, and a missing or wrong token gets `401`. The token is
+compared in constant time and never logged. Because the Funnel address also reaches
+`/mcp`, use a long random token. It has two tools:
+
+| Tool | Arguments | Answer |
+|---|---|---|
+| `search_foods` | `query`, `limit` (1–20, default 10) | Your foods that are not archived, in the search order of the app (favourites first): uid, name, manufacturer, basis, kcal/protein/fat/carbs, standard portion grams, barcode |
+| `recent_entries` | `from`, `to` (`yyyy-MM-dd`, at most 7 days; a longer range is cut to the 7 days ending on `to`) | Your food entries in the range: date, logged time (UTC), food uid and name, grams or portion fraction, kcal |
+
+Both only read. Their log lines hold the tool name, duration and number of results,
+never the query or names.
+
+Set the token like the Hermes key, as a system environment variable for the service
+(elevated PowerShell), then restart it:
+
+```powershell
+[Environment]::SetEnvironmentVariable('Mcp__Token', '<long random token>', 'Machine')
+Restart-Service CalCalc
+```
+
+For development: `dotnet user-secrets set "Mcp:Token" "<token>" --project src/CalCalc.Server`.
+
+#### Registering the tools in Hermes
+
+Add the server to the `mcp_servers` section of the Hermes config used by the Hermes API
+server (the same profile `Hermes:BaseUrl` points at), with the same token, then restart
+Hermes. For the installed service on port 5181:
+
+```yaml
+mcp_servers:
+  calcalc:
+    url: http://127.0.0.1:5181/mcp
+    headers:
+      Authorization: "Bearer <Mcp:Token value>"
+```
+
+Hermes lists the tools as `mcp__calcalc__search_foods` and
+`mcp__calcalc__recent_entries`. Sessions of the Hermes API server get MCP tools, either
+directly or, when Hermes keeps its tool list short, through its `tool_search` and
+`tool_call` tools; the voice entry prompt works both ways.
 
 ## Barcodes and Open Food Facts
 
@@ -315,7 +398,7 @@ sc.exe start CalCalc
 
 The service account must be able to write to the data and backup folders. Check it
 with `curl http://127.0.0.1:5180/api/health`; a working server answers
-`{"status":"ok","apiVersion":5,"database":"ok","recognitionEnabled":false,"openFoodFactsEnabled":true}`
+`{"status":"ok","apiVersion":5,"database":"ok","recognitionEnabled":false,"openFoodFactsEnabled":true,"voiceEntryEnabled":false}`
 (`true` once the Hermes settings are filled).
 
 Other service commands (elevated PowerShell):
