@@ -2318,6 +2318,56 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     is dropped, a lock drops the late answer, and the photo and the estimate
     cancel each other.
 
+### Target Files to Create/Modify — Rename a manufacturer from the food form (P3)
+
+##### 76. `web/src/components/FoodForm.vue`, `web/src/data/repo.ts`, `web/src/views/FoodEditView.vue` (Modify); `web/src/components/ManufacturerRename.vue`, `web/src/components/ManufacturerRename.spec.ts`, `web/src/data/manufacturerRename.spec.ts` (Create)
+
+*   **Type / Scope**: Client only. The server already renames through sync:
+    `UpsertManufacturer` with a known `uid` changes its name, with the item
+    16a name rules and the rejection on `manufacturer.name` for a name
+    another manufacturer has (Offline sync, "Manufacturer names stay
+    unique"). No server, API or schema change.
+*   **Button**: a pencil icon button "Edit manufacturer name" (accessible
+    name and tooltip) next to the manufacturer picker, wherever `FoodForm` is
+    used (the food editor and the add view's create form). It shows only
+    while an existing manufacturer is chosen: not with no manufacturer, not
+    for typed text that offers "Create '<name>'", and not while one is being
+    created.
+*   **Editor**: an inline editor under the picker, prefilled with the current
+    name, with focus in the name input; it says "New name. It applies to all
+    foods of this manufacturer." because manufacturers are shared. Save or
+    Enter saves; Cancel or Escape closes it and changes nothing.
+*   **Rules** (the server's): the name is trimmed, required ("Required.") and
+    at most 200 characters; another manufacturer with the same normalised
+    name gives "A manufacturer with this name already exists." The device
+    checks every other manufacturer in its copy, archived ones too, because
+    the server's unique name covers them. The errors show under the editor,
+    which stays open. A name equal to the current one writes nothing.
+    Manufacturers are not merged.
+*   **Write**: `renameManufacturer` in the local store, like other
+    manufacturer writes: the row and its `UpsertManufacturer` outbox
+    operation with the same `uid` (and its `isArchived` as it is) in one
+    transaction, so it works offline and syncs later. The picker, the form
+    and the food lists show the new name at once. While a change of the
+    chosen manufacturer waits (a rename, or a create not synced yet),
+    "Manufacturer change not synced yet." shows under the picker; a rejected
+    rename shows the rejected message there and in the sync status list, is
+    fixed by renaming again (the new change replaces it) or discarded with
+    "Discard change" there or in the list. The form follows the device's
+    copy: after any change of the store (a discard, or a rename overwritten
+    by sync) the chosen manufacturer's name is read again, and the picker's
+    suggestions carry the new name.
+*   **Food form**: the rename is its own write. It does not need the food's
+    Save and does not count as a change of the food: the food editor's
+    unsaved-changes check compares the manufacturer by id only.
+*   **Tests**: the button only for a chosen manufacturer; the editor's name
+    and focus; Enter and Save rename in the store, the outbox (same `uid`),
+    the picker, the draft and food search; an empty name and a duplicate
+    name are rejected; Cancel and Escape change nothing; a rename made
+    without the server is pushed under the same `uid`; a server rejection is
+    kept as a rejected change, a discard brings back the server name, and a
+    new rename replaces it.
+
 ### Verification Plan
 
 *   **Compilation/Build**: `dotnet build CalCalc.slnx` (warnings as errors);
@@ -2329,7 +2379,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     the build; `npm run lint`.
 *   **Test Coverage Requirement**: Every case listed in items 29–32
     (including `ValidationTests` and `StartupBackupTests`), 45, 52, 59, 61, 63,
-    68, 73 and 75
+    68, 73, 75 and 76
     present and passing; no numeric coverage target.
 *   **Manual / E2E**: Run the published build locally; on the phone (via the
     user's chosen access path) and in a desktop browser walk CUJ 1–5 (stage 1)

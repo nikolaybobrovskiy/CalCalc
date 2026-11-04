@@ -27,6 +27,10 @@ watch(model, (value) => {
   if (value && value.name !== text.value) {
     text.value = value.name
   }
+  // A renamed manufacturer (design item 76) keeps its id: its suggestion shows the new name.
+  if (value && matches.value.some((m) => m.id === value.id && m.name !== value.name)) {
+    matches.value = matches.value.map((m) => (m.id === value.id ? value : m))
+  }
 })
 
 // Text that is not a chosen manufacturer must not be saved as "no manufacturer" by accident.

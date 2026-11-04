@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ManufacturerPicker from './ManufacturerPicker.vue'
+import ManufacturerRename from './ManufacturerRename.vue'
 import BarcodeButton from './BarcodeButton.vue'
 import CameraButton from './CameraButton.vue'
 import { estimateByName, recognize } from '@/api/client'
@@ -8,7 +9,7 @@ import { findManufacturerByName } from '@/data/repo'
 import { resizeImage } from '@/lib/imageResize'
 import { estimateMessage, recognitionMessage } from '@/lib/recognition'
 import type { FoodDraft } from '@/lib/foodDraft'
-import type { NutritionBasis, OpenFoodFactsLookup, RecognitionProposal } from '@/api/types'
+import type { ManufacturerView, NutritionBasis, OpenFoodFactsLookup, RecognitionProposal } from '@/api/types'
 import { formatAmount, formatFraction, parseNumber, portionLabel } from '@/lib/nutrition'
 
 const draft = defineModel<FoodDraft>({ required: true })
@@ -98,6 +99,16 @@ const photoReading = ref(false)
 const photoError = ref<string | null>(null)
 /** Set once the form was filled from a photo: the note above the values. */
 const photoFilled = ref(false)
+/**
+ * The chosen manufacturer was renamed (design item 76): its own write, already stored. The form
+ * shows the new name; the food's Save is not needed for it.
+ */
+function onManufacturerRenamed(renamed: ManufacturerView): void {
+  if (draft.value.manufacturer?.id === renamed.id) {
+    draft.value.manufacturer = renamed
+  }
+}
+
 /** A manufacturer name from the photo that matched none on the device; the picker offers to create it. */
 const photoManufacturerText = ref('')
 /** Changed to start the picker again with the photo's name (it reads its starting text when created). */
@@ -393,14 +404,24 @@ const NUTRIENTS = [
 
       <div class="field">
         <label for="manufacturer">Manufacturer (optional)</label>
-        <ManufacturerPicker
-          :key="pickerKey"
-          v-model="draft.manufacturer"
-          :initial-text="photoManufacturerText || props.manufacturerText"
-          :error="err('manufacturerId')"
-          @busy="manufacturerBusy = $event"
-          @unresolved="manufacturerUnresolved = $event"
-        />
+        <div class="manufacturer-row">
+          <ManufacturerPicker
+            :key="pickerKey"
+            v-model="draft.manufacturer"
+            class="manufacturer-picker"
+            :initial-text="photoManufacturerText || props.manufacturerText"
+            :error="err('manufacturerId')"
+            @busy="manufacturerBusy = $event"
+            @unresolved="manufacturerUnresolved = $event"
+          />
+          <ManufacturerRename
+            v-if="draft.manufacturer && !manufacturerBusy"
+            :key="draft.manufacturer.id"
+            :manufacturer="draft.manufacturer"
+            :disabled="lockFood"
+            @renamed="onManufacturerRenamed"
+          />
+        </div>
         <span v-if="notInOff('manufacturer')" class="muted small" data-test="off-missing-manufacturer">not in Open Food Facts</span>
         <span v-if="manufacturerUnresolved && !manufacturerBusy" class="muted small">Pick a manufacturer from the list, create it, or clear the field.</span>
       </div>
@@ -574,6 +595,18 @@ const NUTRIENTS = [
 </template>
 
 <style scoped>
+.manufacturer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.manufacturer-picker {
+  flex: 1;
+  min-width: 0;
+}
+
 .food-form {
   padding: var(--space-2) 0;
 }

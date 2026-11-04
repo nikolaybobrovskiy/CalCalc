@@ -945,6 +945,61 @@ export async function createManufacturer(name: string, _signal?: AbortSignal): P
   return result.view
 }
 
+/**
+ * Renames a manufacturer (design item 76). The new name applies to every food of this
+ * manufacturer. The checks are the server's: the name is trimmed, required and at most 200
+ * characters, and no other manufacturer may have the same normalised name (the server's unique
+ * name covers archived ones too). The change is queued as `UpsertManufacturer` with the same uid;
+ * an unchanged name writes nothing.
+ */
+export async function renameManufacturer(id: string, name: string, _signal?: AbortSignal): Promise<ManufacturerView> {
+  const errors: FieldErrors = {}
+  checkName(errors, 'name', name, MAX_FOOD_NAME)
+  if (hasErrors(errors)) {
+    throw validationError(errors)
+  }
+  const trimmed = name.trim()
+  const result = await transact(async (tx) => {
+    const store = tx.objectStore('manufacturers')
+    const row = await store.get(id)
+    if (!row) {
+      throw notFound(`Manufacturer ${id} does not exist.`)
+    }
+    if (row.name === trimmed) {
+      return { view: { id: row.uid, name: row.name }, written: false }
+    }
+    const searchName = normalizeSearch(trimmed)
+    const sameName = (await store.index('searchName').getAll(searchName)).some((m) => m.uid !== id)
+    if (sameName) {
+      throw validationError({ name: [MANUFACTURER_NAME_TAKEN] })
+    }
+    const before = structuredClone(row)
+    row.name = trimmed
+    row.searchName = searchName
+    row.editedAt = nowIso()
+    await store.put(row)
+    await enqueue(tx, manufacturerKey(row.uid), row.name, before, {
+      type: 'UpsertManufacturer', manufacturer: { uid: row.uid, name: row.name, isArchived: row.isArchived },
+    })
+    return { view: { id: row.uid, name: row.name }, written: true }
+  })
+  if (result.written) {
+    notifyLocalWrite()
+  }
+  return result.view
+}
+
+/** A manufacturer from the device's copy (archived ones too); null when there is none. */
+export async function getManufacturer(id: string, _signal?: AbortSignal): Promise<ManufacturerView | null> {
+  return readTx(async (tx) => {
+    const row = await tx.objectStore('manufacturers').get(id)
+    return row ? { id: row.uid, name: row.name } : null
+  })
+}
+
+/** The server's message for a manufacturer name another one already has. */
+export const MANUFACTURER_NAME_TAKEN = 'A manufacturer with this name already exists.'
+
 // ---- outbox ---------------------------------------------------------------------------------
 
 /** The outbox in the order the changes were made. */

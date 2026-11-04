@@ -40,7 +40,14 @@ const busy = computed(() => retired.value || saver.state.value === 'saving')
 
 /** The form's manufacturer picker is creating one or holds text that is not a chosen manufacturer. */
 const formBlocked = ref(false)
-const dirty = computed(() => !retired.value && draft.value !== null && (formBlocked.value || JSON.stringify(draft.value) !== original.value))
+/**
+ * The form's state for the unsaved-changes check. The manufacturer counts by id only: renaming
+ * it (design item 76) is its own write and leaves the food unchanged.
+ */
+function fingerprint(value: FoodDraft | null): string {
+  return JSON.stringify(value && { ...value, manufacturer: value.manufacturer?.id ?? null })
+}
+const dirty = computed(() => !retired.value && draft.value !== null && (formBlocked.value || fingerprint(draft.value) !== original.value))
 useUnsavedChanges(dirty)
 
 /** A change of this food that the server did not accept: saving the food again replaces it. */
@@ -69,7 +76,7 @@ async function load(): Promise<void> {
     const loaded = await getFood(id.value)
     food.value = loaded
     draft.value = draftFromFood(loaded, manufacturerOf(loaded))
-    original.value = JSON.stringify(draft.value)
+    original.value = fingerprint(draft.value)
   } catch (e) {
     loadError.value = e instanceof ApiError ? e : new ApiError('server', String(e))
   }
@@ -90,7 +97,7 @@ async function save(): Promise<void> {
   // A leave accepted while this answer was on its way has retired the screen: it says and does nothing.
   if (updated && !retired.value) {
     food.value = updated
-    original.value = JSON.stringify(draft.value)
+    original.value = fingerprint(draft.value)
     show('Food saved. Logged entries keep their values.')
     goBack(router)
   }
@@ -107,7 +114,7 @@ async function archive(): Promise<void> {
     if (retired.value) {
       return
     }
-    original.value = JSON.stringify(draft.value)
+    original.value = fingerprint(draft.value)
     show('Food deleted')
     goBack(router)
   } catch (e) {
@@ -132,7 +139,7 @@ async function discardRejected(): Promise<void> {
       return
     }
     // The form shows the dropped change; leaving it is not losing input.
-    original.value = JSON.stringify(draft.value)
+    original.value = fingerprint(draft.value)
     formBlocked.value = false
     show('Change discarded')
     goBack(router)
