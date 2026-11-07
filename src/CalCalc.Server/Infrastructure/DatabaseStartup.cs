@@ -53,6 +53,7 @@ public static partial class DatabaseStartup
 
         await db.Database.MigrateAsync(cancellationToken);
         await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", cancellationToken);
+        await CalCalc.Server.Features.Auth.AuthEndpoints.BootstrapAsync(services, cancellationToken);
     }
 
     /// <summary>

@@ -7,7 +7,7 @@ import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError, getHealth } from '@/api/client'
 import { appSync } from '@/data/appSync'
-import { foodKey } from '@/data/db'
+import { favoriteKey, foodKey } from '@/data/db'
 import { archiveFood, getFood, updateFood } from '@/data/repo'
 import { formErrorsOf, rejectionOf } from '@/data/syncStatus'
 import type { FoodView, ManufacturerView } from '@/api/types'
@@ -51,7 +51,7 @@ const dirty = computed(() => !retired.value && draft.value !== null && (formBloc
 useUnsavedChanges(dirty)
 
 /** A change of this food that the server did not accept: saving the food again replaces it. */
-const rejection = computed(() => rejectionOf(appSync.state, foodKey(id.value)))
+const rejection = computed(() => rejectionOf(appSync.state, foodKey(id.value)) ?? rejectionOf(appSync.state, favoriteKey(id.value)))
 const discardingRejected = ref(false)
 
 const errors = computed(() => ({ ...formErrorsOf(rejection.value), ...saver.error.value?.fieldErrors, ...clientErrors.value }))

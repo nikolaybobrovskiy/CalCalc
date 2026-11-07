@@ -2,7 +2,7 @@
 // does, where "Fix" leads for a change the server refused, and how its errors map onto form fields.
 import { describe, expect, it } from 'vitest'
 import type { RejectedChange, SyncState } from './sync'
-import { fixRoute, formErrorsOf, syncStatus } from './syncStatus'
+import { fixRoute, formErrorsOf, marksOf, syncStatus } from './syncStatus'
 
 function state(change: Partial<SyncState> = {}): SyncState {
   return { online: true, running: false, pending: 0, rejected: [], marks: {}, lastError: null, lastSyncedAt: '2026-11-03T09:30:00.000Z', ...change }
@@ -77,5 +77,16 @@ describe('sync status', () => {
     expect(formErrorsOf(rejected({
       itemKey: 'entry:e-2', type: 'UpsertEntry', errors: { 'entry.quick.kcal': ['Required.'], 'entry.foodUid': ['The food is archived.'] },
     }))).toEqual({ 'quick.kcal': ['Required.'], foodId: ['The food is archived.'] })
+  })
+
+  it('leads a refused favourite to the food editor and maps its error onto the food field', () => {
+    const favorite = rejected({ itemKey: 'favorite:aaaaaaaa-0000-4000-8000-000000000001', type: 'SetFavorite', errors: { 'favorite.foodUid': ['The food does not exist.'] } })
+    expect(fixRoute(favorite)).toEqual({ name: 'food', params: { id: 'aaaaaaaa-0000-4000-8000-000000000001' } })
+    expect(formErrorsOf(favorite)).toEqual({ foodId: ['The food does not exist.'] })
+  })
+
+  it('marks a food in the lists while only its favourite flag waits', () => {
+    const marks = marksOf(state({ marks: { 'favorite:f-1': 'pending', 'food:f-2': 'rejected', 'entry:e-1': 'pending' } }), 'food')
+    expect(marks).toEqual({ 'f-1': 'pending', 'f-2': 'rejected' })
   })
 })

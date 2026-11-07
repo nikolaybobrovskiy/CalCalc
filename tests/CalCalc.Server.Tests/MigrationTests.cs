@@ -116,9 +116,9 @@ public sealed class MigrationTests : IDisposable
             await connection.OpenAsync();
             var command = connection.CreateCommand();
             command.CommandText = """
-                INSERT INTO Foods (Name, SearchName, ManufacturerId, IsFavorite, Basis, Kcal, Protein, Fat, Carbs,
-                    StandardPortionGrams, Source, UseCount, LastUsedAt, IsArchived, CreatedAt, UpdatedAt)
-                VALUES ('Soup', 'soup', NULL, 0, 'PerPortion', 150, 6, 4, 20, NULL, 'Manual', 0, NULL,
+                INSERT INTO Foods (Name, SearchName, ManufacturerId, Basis, Kcal, Protein, Fat, Carbs,
+                    StandardPortionGrams, Source, IsArchived, CreatedAt, UpdatedAt)
+                VALUES ('Soup', 'soup', NULL, 'PerPortion', 150, 6, 4, 20, NULL, 'Manual',
                     0, '2026-11-01 08:00:00', '2026-11-01 08:00:00');
                 """;
             await command.ExecuteNonQueryAsync();
@@ -188,7 +188,7 @@ public sealed class MigrationTests : IDisposable
             Assert.Equal([EntryKind.Food, EntryKind.Quick], rows.Select(e => e.Kind));
             Assert.Null(rows[1].FoodId);
             Assert.Equal("Lunch at work", rows[1].Note);
-            Assert.Equal(1, (await db.Foods.AsNoTracking().SingleAsync()).UseCount);
+            Assert.Equal(1, (await db.FoodUserStates.AsNoTracking().SingleAsync()).UseCount);
         }
     }
 
@@ -247,7 +247,7 @@ public sealed class MigrationTests : IDisposable
             Assert.Equal(["Danone", "Valio"], manufacturers.Select(m => m.Name));
             Assert.True(manufacturers[1].IsArchived);
             Assert.Equal(new DateTime(2026, 10, 25, 9, 30, 0), foods[0].EditedAt);
-            Assert.Equal(2, foods[0].UseCount);
+            Assert.Equal(2, (await db.FoodUserStates.AsNoTracking().SingleAsync(s => s.FoodId == foods[0].Id)).UseCount);
             Assert.Equal(new DateTime(2026, 11, 1, 8, 0, 0), entries[0].EditedAt);
             Assert.Equal(108m, entries[0].Kcal);
             Assert.Equal(EntryKind.Quick, entries[1].Kind);
@@ -266,7 +266,7 @@ public sealed class MigrationTests : IDisposable
             bread.Portions.RemoveAll(p => p.Name == "loaf");
             await db.SaveChangesAsync();
             var yogurt = await db.Foods.SingleAsync(f => f.Name == "Yogurt");
-            yogurt.IsFavorite = false;
+            yogurt.Kcal = 61;
             await db.SaveChangesAsync();
 
             var after = await db.Foods.AsNoTracking().OrderBy(f => f.Id).ToListAsync();
@@ -320,8 +320,9 @@ public sealed class MigrationTests : IDisposable
             Assert.Equal(before, foods.Select(f => (f.Name, f.ChangeSeq)));
             Assert.Equal(counterBefore, (await db.SyncCounters.AsNoTracking().SingleAsync()).Value);
             Assert.Equal(53m, foods[0].Kcal);
-            Assert.Equal(3, foods[0].UseCount);
-            Assert.True(foods[0].IsFavorite);
+            var kept = await db.FoodUserStates.AsNoTracking().SingleAsync(s => s.FoodId == foods[0].Id);
+            Assert.Equal(3, kept.UseCount);
+            Assert.True(kept.IsFavorite);
             Assert.True(foods[1].IsArchived);
             Assert.Equal(FoodSource.Label, foods[1].Source);
 
@@ -333,6 +334,118 @@ public sealed class MigrationTests : IDisposable
             Assert.True(changed.ChangeSeq > counterBefore);
         }
     }
+
+    [Fact]
+    public async Task MultiUserUpgradeKeepsActiveDeletedEntriesAndOperationResultsWithOwnerAndTriggers()
+    {
+        var file = Path.Combine(_folder, "multi-user.db");
+        await using (var db = CreateContext(file))
+        {
+            await db.Database.MigrateAsync("Barcodes");
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO Entries (Id, Date, LoggedAt, Kind, FoodName, Note, Kcal, Protein, Fat, Carbs, EditedAt, ArrivedAt, DeletedAt)
+                VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-01', '2026-11-01 08:00:00', 'Quick', '', 'kept-active', 123, 1, 2, 3, '2026-11-01 08:00:00', '2026-11-01 08:00:00', NULL),
+                       ('22222222-2222-4222-8222-222222222222', '2026-11-01', '2026-11-01 09:00:00', 'Quick', '', 'kept-deleted', 456, 4, 5, 6, '2026-11-01 09:00:00', '2026-11-01 09:00:00', '2026-11-01 10:00:00');
+                INSERT INTO SyncOps (OpId, ArrivedAt, Result)
+                VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-01 08:00:00', '{{"status":"Applied"}}');
+                """);
+        }
+        await using (var db = CreateContext(file))
+        {
+            var before = await db.Database.SqlQueryRaw<long>("SELECT Value AS Value FROM SyncCounters").SingleAsync();
+            await db.Database.MigrateAsync();
+            Assert.False(db.Database.HasPendingModelChanges());
+            var owner = await db.Users.SingleAsync();
+            Assert.Equal(AppUser.LegacyOwnerId, owner.Id);
+            Assert.Null(owner.PasswordHash);
+            var entries = await db.Entries.IgnoreQueryFilters().OrderBy(e => e.Note).ToListAsync();
+            Assert.Equal(["kept-active", "kept-deleted"], entries.Select(e => e.Note));
+            Assert.All(entries, e => Assert.Equal(owner.Id, e.UserId));
+            Assert.Null(entries[0].DeletedAt);
+            Assert.NotNull(entries[1].DeletedAt);
+            Assert.Equal(456m, entries[1].Kcal);
+            Assert.Equal(before, (await db.SyncCounters.SingleAsync()).Value);
+            var op = await db.SyncOps.SingleAsync();
+            Assert.Equal(owner.Id, op.UserId);
+            Assert.Equal("{\"status\":\"Applied\"}", op.Result);
+            entries[0].Note = "updated-after-migration";
+            await db.SaveChangesAsync();
+            var updated = await db.Entries.AsNoTracking().SingleAsync();
+            Assert.True(updated.ChangeSeq > before);
+            db.Entries.Add(new Entry { Id = Guid.NewGuid(), Kind = EntryKind.Quick, Date = new DateOnly(2026, 11, 2), Note = "insert-after-migration" });
+            await db.SaveChangesAsync();
+            Assert.True((await db.SyncCounters.AsNoTracking().SingleAsync()).Value > updated.ChangeSeq);
+            var triggers = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM sqlite_master WHERE type = 'trigger'").ToListAsync();
+            Assert.Equal(11, triggers.Count);
+        }
+    }
+
+    [Fact]
+    public async Task PerUserFoodStateMigrationGivesTheLegacyOwnerTheSharedValuesAndNobodyElseAnything()
+    {
+        var file = Path.Combine(_folder, "per-user-state.db");
+        await using (var db = CreateContext(file))
+        {
+            await db.Database.MigrateAsync("PrivateSyncOps");
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO Users (Id, Username, NormalizedUsername, SecurityStamp, IsAdmin, IsEnabled)
+                VALUES ('A0000000-0000-4000-8000-000000000002', 'masha', 'MASHA', 'stamp', 0, 1);
+                INSERT INTO Foods (Name, SearchName, Uid, IsFavorite, Basis, Kcal, Protein, Fat, Carbs, Source, UseCount, LastUsedAt, IsArchived, CreatedAt, UpdatedAt, EditedAt, ArrivedAt)
+                VALUES ('Творог 5%', 'творог 5%', 'B0000000-0000-4000-8000-000000000001', 1, 'Per100g', 121, 17, 5, 3, 'Manual', 7, '2026-11-05 08:30:00', 0, '2026-10-20 08:00:00', '2026-10-20 08:00:00', '2026-10-20 08:00:00', '2026-10-20 08:00:00'),
+                       ('Гречка варёная', 'гречка варёная', 'B0000000-0000-4000-8000-000000000002', 0, 'Per100g', 110, 4, 1, 21, 'Manual', 3, '2026-11-04 13:00:00', 0, '2026-10-20 08:00:00', '2026-10-20 08:00:00', '2026-10-20 08:00:00', '2026-10-20 08:00:00'),
+                       ('Хлеб бородинский', 'хлеб бородинский', 'B0000000-0000-4000-8000-000000000003', 1, 'Per100g', 208, 6.8, 1.3, 40, 'Manual', 0, NULL, 0, '2026-10-20 08:00:00', '2026-10-20 08:00:00', '2026-10-20 08:00:00', '2026-10-20 08:00:00'),
+                       ('Рис отварной', 'рис отварной', 'B0000000-0000-4000-8000-000000000004', 0, 'Per100g', 130, 2.7, 0.3, 28, 'Manual', 0, NULL, 0, '2026-10-20 08:00:00', '2026-10-20 08:00:00', '2026-10-20 08:00:00', '2026-10-20 08:00:00');
+                """);
+        }
+
+        await using (var db = CreateContext(file))
+        {
+            var counter = await db.Database.SqlQueryRaw<long>("SELECT Value AS Value FROM SyncCounters").SingleAsync();
+            var foodSeqs = await db.Database.SqlQueryRaw<long>("SELECT ChangeSeq AS Value FROM Foods ORDER BY Id").ToListAsync();
+            await db.Database.MigrateAsync();
+            Assert.False(db.Database.HasPendingModelChanges());
+
+            var states = await db.Database.SqlQueryRaw<StateRow>("""
+                SELECT s.UserId AS UserId, f.Name AS Name, s.IsFavorite AS IsFavorite, s.UseCount AS UseCount, s.LastUsedAt AS LastUsedAt
+                FROM FoodUserStates s JOIN Foods f ON f.Id = s.FoodId ORDER BY f.Id
+                """).ToListAsync();
+            Assert.Equal(["Творог 5%", "Гречка варёная", "Хлеб бородинский"], states.Select(s => s.Name));
+            Assert.All(states, s => Assert.Equal(AppUser.LegacyOwnerId.ToString().ToUpperInvariant(), s.UserId.ToUpperInvariant()));
+            Assert.Equal([true, false, true], states.Select(s => s.IsFavorite));
+            Assert.Equal([7, 3, 0], states.Select(s => s.UseCount));
+            Assert.Equal(["2026-11-05 08:30:00", "2026-11-04 13:00:00", null], states.Select(s => s.LastUsedAt));
+
+            // The shared catalogue keeps its change numbers (the move is not an edit of the foods),
+            // the old shared columns are gone, and the triggers of Foods still number new changes.
+            Assert.Equal(foodSeqs, await db.Database.SqlQueryRaw<long>("SELECT ChangeSeq AS Value FROM Foods ORDER BY Id").ToListAsync());
+            var columns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('Foods')").ToListAsync();
+            Assert.DoesNotContain("IsFavorite", columns);
+            Assert.DoesNotContain("UseCount", columns);
+            Assert.DoesNotContain("LastUsedAt", columns);
+            // The move is not a change: no change numbers were handed out, and the new triggers number the next one.
+            Assert.Equal(counter, await db.Database.SqlQueryRaw<long>("SELECT Value AS Value FROM SyncCounters").SingleAsync());
+            Assert.All(await db.Database.SqlQueryRaw<long>("SELECT ChangeSeq AS Value FROM FoodUserStates").ToListAsync(), seq => Assert.Equal(0, seq));
+            await db.Database.ExecuteSqlRawAsync("UPDATE FoodUserStates SET UseCount = UseCount + 1 WHERE FoodId = 1");
+            Assert.True(await db.Database.SqlQueryRaw<long>("SELECT ChangeSeq AS Value FROM FoodUserStates WHERE FoodId = 1").SingleAsync() > counter);
+            await db.Database.ExecuteSqlRawAsync("UPDATE FoodUserStates SET UseCount = UseCount - 1 WHERE FoodId = 1");
+
+            var rice = await db.Foods.SingleAsync(f => f.Name == "Рис отварной");
+            var before = rice.ChangeSeq;
+            rice.Kcal = 131;
+            await db.SaveChangesAsync();
+            Assert.True((await db.Foods.AsNoTracking().SingleAsync(f => f.Id == rice.Id)).ChangeSeq > before);
+            db.Foods.Add(new Food { Name = "Овсянка на воде", Basis = NutritionBasis.Per100g, Kcal = 49, Protein = 1.5m, Fat = 1, Carbs = 8.3m, Source = FoodSource.Manual });
+            await db.SaveChangesAsync();
+            var triggers = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM sqlite_master WHERE type = 'trigger' ORDER BY name").ToListAsync();
+            Assert.Contains("Foods_ChangeSeq_Insert", triggers);
+            Assert.Contains("Foods_ChangeSeq_Update", triggers);
+            Assert.Contains("FoodUserStates_ChangeSeq_Insert", triggers);
+            Assert.Contains("FoodUserStates_ChangeSeq_Update", triggers);
+            Assert.Equal(0, await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM FoodUserStates WHERE UserId <> '4CA1CA1C-0000-4000-8000-000000000001'").SingleAsync());
+        }
+    }
+
+    private sealed record StateRow(string UserId, string Name, bool IsFavorite, int UseCount, string? LastUsedAt);
 
     private sealed record SeqRow(string Name, long ChangeSeq);
 }

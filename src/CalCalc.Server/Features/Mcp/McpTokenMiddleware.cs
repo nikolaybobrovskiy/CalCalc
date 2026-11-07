@@ -1,3 +1,7 @@
+using System.Security.Claims;
+using CalCalc.Server.Data;
+using CalCalc.Server.Data.Entities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Net.Http.Headers;
 
 namespace CalCalc.Server.Features.Mcp;
@@ -13,7 +17,7 @@ public sealed class McpTokenMiddleware(RequestDelegate next, McpOptions options)
 
     private const string BearerPrefix = "Bearer ";
 
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext context, CalCalcDbContext db)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -40,6 +44,18 @@ public sealed class McpTokenMiddleware(RequestDelegate next, McpOptions options)
             return;
         }
 
+        // A global token is a legacy-owner credential, never a browser-user credential.
+        // Replace (do not augment) a possible cookie identity before resolving tool queries.
+        var owner = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == AppUser.LegacyOwnerId, context.RequestAborted);
+        if (owner is not { IsEnabled: true, PasswordHash: not null })
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            context.Response.Headers[HeaderNames.WWWAuthenticate] = "Bearer";
+            return;
+        }
+        context.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, owner.Id.ToString())], "McpBearer"));
+        context.Response.Headers.CacheControl = "no-store";
         await next(context);
     }
 }

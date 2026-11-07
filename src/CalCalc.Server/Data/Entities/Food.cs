@@ -28,7 +28,8 @@ public class Food
 
     public Manufacturer? Manufacturer { get; set; }
 
-    public bool IsFavorite { get; set; }
+    /// <summary>The calling user's favourite flag (see <see cref="FoodUserState"/>); false unless <see cref="UserStates"/> was loaded.</summary>
+    public bool IsFavorite => UserStates.Any(s => s.IsFavorite);
 
     public NutritionBasis Basis { get; set; }
 
@@ -52,11 +53,18 @@ public class Food
     /// </summary>
     public string? Barcode { get; set; }
 
-    /// <summary>Number of logged entries; used for ranking.</summary>
-    public int UseCount { get; set; }
+    /// <summary>
+    /// The calling user's own state of this food (at most one row, because the query filter of
+    /// <see cref="FoodUserState"/> hides other users'). Load it with <c>Include</c> before reading
+    /// <see cref="IsFavorite"/>, <see cref="UseCount"/> or <see cref="LastUsedAt"/>.
+    /// </summary>
+    public List<FoodUserState> UserStates { get; set; } = [];
 
-    /// <summary>When an entry for this food was last logged (UTC); used for ranking.</summary>
-    public DateTime? LastUsedAt { get; set; }
+    /// <summary>Number of entries the calling user logged for this food; used for ranking.</summary>
+    public int UseCount => UserStates.Sum(s => s.UseCount);
+
+    /// <summary>When the calling user last logged this food (UTC); used for ranking.</summary>
+    public DateTime? LastUsedAt => UserStates.Max(s => s.LastUsedAt);
 
     /// <summary>Hidden from search but kept for the entries that reference it.</summary>
     public bool IsArchived { get; set; }

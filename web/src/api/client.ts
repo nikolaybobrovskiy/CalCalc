@@ -1,5 +1,6 @@
 // HTTP layer: a fetch wrapper that sends the API version header, reloads the page when the
 // server says this bundle is out of date, and turns errors into one ApiError shape.
+import { localAccountId } from '@/data/db'
 import type {
   EntryTextRequest,
   EntryTextView,
@@ -17,6 +18,8 @@ import type {
 } from './types'
 
 export const API_HEADER = 'X-CalCalc-Api'
+let sessionFailure: () => void = () => undefined
+export function setSessionFailureHandler(handler: () => void): void { sessionFailure = handler }
 
 /**
  * - `validation`: 400 with field errors.
@@ -26,7 +29,7 @@ export const API_HEADER = 'X-CalCalc-Api'
  * - `aborted`: the caller cancelled the request (for example after a timeout).
  * - `reload`: the server runs a different API version; the page is reloading.
  */
-export type ApiErrorKind = 'validation' | 'server' | 'unreachable' | 'aborted' | 'reload'
+export type ApiErrorKind = 'validation' | 'server' | 'unreachable' | 'aborted' | 'reload' | 'session'
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind
@@ -140,6 +143,11 @@ export async function request<T>(method: string, path: string, body?: unknown, s
     [API_HEADER]: String(__API_VERSION__),
     Accept: 'application/json',
   }
+  const dataRequest = path.startsWith('/api/') && !path.startsWith('/api/auth/') && path !== '/api/health'
+  const identity = dataRequest ? localAccountId() : null
+  if (dataRequest && !identity) throw new ApiError('session', 'Sign in to continue.', 401)
+  if (identity) headers['X-CalCalc-User'] = identity
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) headers['X-CalCalc-Request'] = '1'
   const form = body instanceof FormData
   if (body !== undefined && !form) {
     headers['Content-Type'] = 'application/json'
@@ -149,6 +157,7 @@ export async function request<T>(method: string, path: string, body?: unknown, s
   try {
     response = await fetch(path, {
       method,
+      credentials: 'same-origin',
       headers,
       body: body === undefined ? undefined : form ? body : JSON.stringify(body),
       signal,
@@ -171,6 +180,12 @@ export async function request<T>(method: string, path: string, body?: unknown, s
     throw new ApiError('unreachable', 'The connection to the server was lost.')
   }
 
+  const changed = dataRequest && identity !== localAccountId()
+  const wrongUser = response.status === 409 && !!data && typeof data === 'object' && (data as { category?: string }).category === 'user_changed'
+  if (changed || wrongUser || (dataRequest && response.status === 401)) {
+    sessionFailure()
+    throw new ApiError('session', 'Your session changed. Sign in again.', response.status, {}, changed || wrongUser ? 'user_changed' : null)
+  }
   if (response.ok) {
     return { status: response.status, data: data as T }
   }

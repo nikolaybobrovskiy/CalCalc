@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Text.Json;
 using CalCalc.Server.Data;
+using CalCalc.Server.Data.Entities;
 using CalCalc.Server.Domain;
+using CalCalc.Server.Features.Auth;
 using CalCalc.Server.Features.Foods;
 using CalCalc.Server.Infrastructure;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -55,9 +57,13 @@ public static partial class RecognitionEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapPost("/api/recognitions", RecognizeAsync).DisableAntiforgery();
-        app.MapPost("/api/recognitions/by-name", EstimateByNameAsync);
-        app.MapPost("/api/recognitions/entry-text", EntryTextAsync);
+        // All enabled users use the same configured Hermes account. The agent's tools are
+        // intentionally shared; this guard does not claim to sandbox upstream tool access.
+        var recognition = app.MapGroup("/api/recognitions");
+        recognition.AddEndpointFilter(RequireEnabledInferenceUserAsync);
+        recognition.MapPost("", RecognizeAsync).DisableAntiforgery();
+        recognition.MapPost("/by-name", EstimateByNameAsync);
+        recognition.MapPost("/entry-text", EntryTextAsync);
 
         app.MapGet("/api/health/hermes", async (HermesOptions options, HermesClient client, CancellationToken cancellationToken) =>
         {
@@ -68,9 +74,26 @@ public static partial class RecognitionEndpoints
 
             var health = await client.CheckHealthAsync(cancellationToken);
             return TypedResults.Ok(new HermesHealthView(true, health.Status, health.HttpStatus));
-        });
+        }).AddEndpointFilter(RequireEnabledInferenceUserAsync);
 
         return app;
+    }
+
+    private static async ValueTask<object?> RequireEnabledInferenceUserAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var http = context.HttpContext;
+        var db = http.RequestServices.GetRequiredService<CalCalcDbContext>();
+        var user = await AuthEndpoints.UserAsync(http, db);
+        if (http.User.Identity?.IsAuthenticated != true
+            || user is not { IsEnabled: true, PasswordHash: not null })
+        {
+            return Problem(StatusCodes.Status403Forbidden, "Forbidden",
+                "AI recognition is not available for this account", DisabledCategory,
+                Guid.NewGuid().ToString("N"));
+        }
+
+        // Neither request bodies nor the upstream health call run before this check.
+        return await next(context);
     }
 
     /// <summary>

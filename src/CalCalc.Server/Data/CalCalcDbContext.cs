@@ -4,20 +4,34 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CalCalc.Server.Data;
 
-public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbContext(options)
+public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options, IHttpContextAccessor? httpContextAccessor = null) : DbContext(options)
 {
     /// <summary>Stored nutrition values and grams have 1 decimal place.</summary>
     private const int Precision = 18;
+
+    // Direct, explicitly constructed database contexts support migrations and test seeding.
+    // HTTP scopes never default to the owner: missing authentication means Guid.Empty.
+    public Guid CurrentUserId => httpContextAccessor?.HttpContext is { } context
+        ? (context.User.Identity?.IsAuthenticated == true && Guid.TryParse(context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var id) ? id : Guid.Empty)
+        : AppUser.LegacyOwnerId;
     private const int Scale = 1;
 
     /// <summary>The partial unique index on <c>Foods.Barcode</c> (foods that are not archived).</summary>
     public const string BarcodeIndexName = "IX_Foods_Barcode";
+
+    // Deliberately bypass both filters only for a boolean ownership collision check; never load private content.
+    public Task<bool> IsForeignEntryAsync(Guid id, CancellationToken cancellationToken) =>
+        Entries.IgnoreQueryFilters().AnyAsync(e => e.Id == id && e.UserId != CurrentUserId, cancellationToken);
+
+    public DbSet<AppUser> Users => Set<AppUser>();
 
     public DbSet<Food> Foods => Set<Food>();
 
     public DbSet<Manufacturer> Manufacturers => Set<Manufacturer>();
 
     public DbSet<Portion> Portions => Set<Portion>();
+
+    public DbSet<FoodUserState> FoodUserStates => Set<FoodUserState>();
 
     public DbSet<Entry> Entries => Set<Entry>();
 
@@ -116,11 +130,36 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
             entry.HasIndex(e => e.ChangeSeq);
             ChangeSeqByTrigger(entry.Property(e => e.ChangeSeq));
             // A deleted entry is a tombstone kept for sync; only the sync code reads it (IgnoreQueryFilters).
-            entry.HasQueryFilter(e => e.DeletedAt == null);
+            entry.HasQueryFilter("Deleted", e => e.DeletedAt == null);
+            entry.HasQueryFilter("Tenant", e => e.UserId == CurrentUserId);
+            entry.Property(e => e.UserId).HasDefaultValue(AppUser.LegacyOwnerId);
+            entry.HasOne<AppUser>().WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.Restrict);
             entry.HasOne(e => e.Food)
                 .WithMany()
                 .HasForeignKey(e => e.FoodId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<FoodUserState>(state =>
+        {
+            state.ToTable(t => HasTriggers(t, SyncTriggers.FoodStatesInsert, SyncTriggers.FoodStatesUpdate));
+            state.HasKey(s => new { s.UserId, s.FoodId });
+            state.HasIndex(s => s.ChangeSeq);
+            state.HasIndex(s => s.FoodId);
+            ChangeSeqByTrigger(state.Property(s => s.ChangeSeq));
+            // A user only ever sees their own favourites and counters, whatever the query asks for.
+            state.HasQueryFilter(s => s.UserId == CurrentUserId);
+            state.HasOne<AppUser>().WithMany().HasForeignKey(s => s.UserId).OnDelete(DeleteBehavior.Restrict);
+            state.HasOne(s => s.Food).WithMany(f => f.UserStates).HasForeignKey(s => s.FoodId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AppUser>(user =>
+        {
+            user.Property(u => u.Id).ValueGeneratedNever();
+            user.Property(u => u.Username).HasMaxLength(64);
+            user.Property(u => u.NormalizedUsername).HasMaxLength(64);
+            user.HasIndex(u => u.NormalizedUsername).IsUnique();
+            user.HasData(new AppUser { Id = AppUser.LegacyOwnerId, Username = "legacy-owner-uninitialized", NormalizedUsername = "LEGACY-OWNER-UNINITIALIZED", SecurityStamp = "uninitialized", IsAdmin = true });
         });
 
         modelBuilder.Entity<SyncCounter>(counter =>
@@ -131,7 +170,10 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
 
         modelBuilder.Entity<SyncOp>(op =>
         {
-            op.HasKey(o => o.OpId);
+            op.HasKey(o => new { o.UserId, o.OpId });
+            op.HasQueryFilter(o => o.UserId == CurrentUserId);
+            op.Property(o => o.UserId).HasDefaultValue(AppUser.LegacyOwnerId);
+            op.HasOne<AppUser>().WithMany().HasForeignKey(o => o.UserId).OnDelete(DeleteBehavior.Restrict);
             op.Property(o => o.OpId).ValueGeneratedNever();
             op.Property(o => o.Result).IsRequired();
         });
@@ -179,6 +221,30 @@ public class CalCalcDbContext(DbContextOptions<CalCalcDbContext> options) : DbCo
     /// </summary>
     private void Stamp()
     {
+        foreach (var row in ChangeTracker.Entries<Entry>())
+        {
+            if (row.State == EntityState.Added) row.Entity.UserId = CurrentUserId;
+            if (row.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                && (CurrentUserId == Guid.Empty || row.Entity.UserId != CurrentUserId
+                    || (row.State != EntityState.Added && row.Property(e => e.UserId).OriginalValue != CurrentUserId)))
+                throw new InvalidOperationException("Entry ownership violation.");
+        }
+        foreach (var row in ChangeTracker.Entries<SyncOp>())
+        {
+            if (row.State == EntityState.Added) row.Entity.UserId = CurrentUserId;
+            if (row.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                && (CurrentUserId == Guid.Empty || row.Entity.UserId != CurrentUserId
+                    || (row.State != EntityState.Added && row.Property(e => e.UserId).OriginalValue != CurrentUserId)))
+                throw new InvalidOperationException("Sync operation ownership violation.");
+        }
+        foreach (var row in ChangeTracker.Entries<FoodUserState>())
+        {
+            if (row.State == EntityState.Added) row.Entity.UserId = CurrentUserId;
+            if (row.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                && (CurrentUserId == Guid.Empty || row.Entity.UserId != CurrentUserId
+                    || (row.State != EntityState.Added && row.Property(e => e.UserId).OriginalValue != CurrentUserId)))
+                throw new InvalidOperationException("Food state ownership violation.");
+        }
         var now = DateTime.UtcNow;
 
         foreach (var row in ChangeTracker.Entries<Portion>().ToList())

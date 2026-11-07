@@ -8,6 +8,7 @@ import SplitAddButton from '@/components/SplitAddButton.vue'
 import VoicePanel from '@/components/VoicePanel.vue'
 import { ApiError } from '@/api/client'
 import { appSync } from '@/data/appSync'
+import { localAccountId } from '@/data/db'
 import { deleteEntry } from '@/data/repo'
 import { marksOf } from '@/data/syncStatus'
 import type { EntryView } from '@/api/types'
@@ -43,7 +44,7 @@ function goTo(newDate: string): void {
 function openEntry(entry: EntryView): void {
   // The editor gets the entry itself; the date lets it reload the entry after a page refresh.
   const name = entry.kind === 'Quick' ? 'quick' : 'entry'
-  void router.push({ name, params: { id: entry.id }, query: { date: entry.date }, state: { entry: JSON.stringify(entry) } })
+  void router.push({ name, params: { id: entry.id }, query: { date: entry.date }, state: { calcalcUserId: localAccountId(), entry: JSON.stringify(entry) } })
 }
 
 async function remove(entry: EntryView): Promise<void> {

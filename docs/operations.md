@@ -17,7 +17,8 @@ development (`dotnet run`), not by the installed service.
 | `Backup:Keep` | `30` | Number of daily backup copies kept |
 | `Serilog:MinimumLevel` | `Information` | Log levels |
 | `Hermes:BaseUrl`, `Hermes:ApiKey`, `Hermes:Provider`, `Hermes:Model` | empty | Label photos through Hermes; see [Label photos (Hermes)](#label-photos-hermes) |
-| `Mcp:Token` | empty | Turns on the read-only MCP endpoint `/mcp` for voice entry; see [Voice entry](#voice-entry) |
+| `Mcp:Token` | empty | Legacy-owner read-only MCP credential; see [Voice entry](#voice-entry) |
+| `Auth:BootstrapUsername`, `Auth:BootstrapPassword` | empty | One-time legacy-owner initialization; remove both after setup |
 | `OpenFoodFacts:Enabled`, `OpenFoodFacts:ContactEmail` | `true`, empty | Barcode lookup in Open Food Facts; see [Barcodes and Open Food Facts](#barcodes-and-open-food-facts) |
 
 A relative `Storage:DataFolder` or `Backup:Folder` is resolved against the install
@@ -36,16 +37,118 @@ Keep the data and backup folders outside the install folder, so that publishing 
 build never touches them. Keep the backup folder on a different disk or a synced
 folder if you can.
 
+## Users and first administrator
+
+Foods, manufacturers and portions are a **shared catalogue**: every enabled user can
+edit them. Favourites and usage counters (use count, last used) are **per user**: they
+rank only that user's search, and one user's toggles and logging never change another's.
+Entries (including
+quick-entry notes, daily totals and deleted-entry tombstones) and sync-operation
+receipts are private to their user. An administrator manages accounts, not another
+user's diary; the ordinary data API always uses the signed-in user's identity.
+There is no public registration or password-recovery endpoint.
+
+On a new database or a single-user upgrade, migrations create the fixed legacy owner
+`4ca1ca1c-0000-4000-8000-000000000001`. All existing entries, including deleted entries,
+and existing operation receipts belong to that owner, as do the favourites and usage counters
+that foods carried before they became per user (the `PerUserFoodState` migration); every
+other account starts with no favourites and no usage. It is an administrator, but
+has **no usable password** until initialized. The placeholder username is not a login.
+
+1. Before starting the upgraded service, provide `Auth__BootstrapUsername` and
+   `Auth__BootstrapPassword` to its environment (or the equivalent configuration
+   keys). Use your deployment's protected secret mechanism, not a committed config
+   file. For development only, `dotnet user-secrets` is also supported.
+2. Choose a username of 1–64 non-control characters (trimmed, case-insensitive and
+   unique) and a password of 12–128 characters. Do not reuse an example password.
+3. Start the app. Migration/backup runs first, then bootstrap initializes the owner
+   if its password hash is still null. Invalid/missing bootstrap values leave login
+   disabled and emit a warning; no default password is installed.
+4. Sign in and confirm the legacy diary is present. Remove **both** bootstrap values
+   from the service's environment/configuration (and development user secrets, if
+   used), then restart. Existing credentials remain unchanged. Bootstrap is not a
+   password-reset mechanism and cannot overwrite an initialized account.
+5. Use the Admin screen to create additional users and assign initial passwords;
+   send those passwords out of band. Administrators can rename users, change roles,
+   disable/enable accounts and reset passwords. The final enabled administrator
+   cannot be disabled or demoted, including concurrent attempts.
+
+Passwords are stored as ASP.NET Core password hashes, not plaintext. Cookies are
+HttpOnly, SameSite=Strict, persistent (they survive browser restarts) and valid for
+30 days from sign-in. Sliding renewal follows the ASP.NET Core policy: a request made
+after more than half of the lifetime (15 days) has passed issues a fresh 30-day
+cookie; earlier requests do not re-issue it, so a session idle for 30 days after
+its last renewal (at most 30 days after the last request) expires and
+must sign in again. The security stamp, disabled-account and password checks run on
+every request, so a password reset or disable invalidates a cookie immediately, not
+at expiry. Cookies are Secure on HTTPS (including trusted forwarded HTTPS below). Password resets,
+disable/enable, role changes and renames invalidate existing cookies on their next
+request. A disabled account cannot log in or use a token mapped to it. Protect the
+SQLite database and backups: they contain private diaries and password hashes.
+Persist and protect the service account's ASP.NET Core Data Protection key storage
+if login cookies must survive reinstall/restart; losing the keys requires sign-in
+again, not a database reset.
+
+Login failures return generic `401` responses for unknown, disabled, uninitialized
+and wrong-password accounts. In-memory five-minute budgets allow at most 5 failed
+(or in-flight) attempts per normalized username, 20 per peer IP, and 200 globally;
+successful attempts refund their slot. A denied attempt returns `429` with
+`Retry-After: 300`. State is bounded to 4096 keys and expires; it resets on process
+restart and is not a distributed or persistent lockout. A loopback proxy shares the
+peer-IP budget across its users: the app does not trust arbitrary client-supplied
+`X-Forwarded-For`. Apply independent edge abuse protection for an exposed deployment.
+
+### HTTP API contract (version 7)
+
+- `GET /api/auth/me`: `200` with `{id, username, isAdmin, isEnabled, isLegacyOwner}`
+  or `401`. `POST /api/auth/login` accepts `{username,password}` and returns the same
+  user plus a cookie. `POST /api/auth/logout` returns `204` and clears the cookie.
+- Every unsafe `/api` request (including login/logout) needs `X-CalCalc-Request: 1`.
+  Data requests, including admin and `/api/health/hermes`, additionally require the
+  cookie and `X-CalCalc-User: <id from /api/auth/me>`, on reads as well as writes.
+  A missing/mismatched identity header returns `409` with category `user_changed`;
+  stop the old account's sync work and recheck the session. Auth endpoints themselves
+  do not require the identity header. There is no CORS permission for other sites;
+  mismatched Origin and cross-site Fetch Metadata are rejected.
+- `GET /api/admin/users`, `POST /api/admin/users` (`{username,password,isAdmin}`),
+  `PUT /api/admin/users/{id}` (`{username,isAdmin,isEnabled}`), and
+  `POST /api/admin/users/{id}/password` (`{password}`) require an administrator.
+  They return `200`, `201`, `200`, and `204` respectively on success.
+- `GET /api/health` is public and contains status/feature flags, not diary data.
+  AI flags are true for enabled, authenticated accounts when Hermes is configured.
+  `/api/health/hermes` uses the shared connection and requires an enabled account.
+  `/mcp` uses its separate Bearer credential, never browser identity headers.
+- Send `X-CalCalc-Api: 7` for version checking. A mismatched version returns `409`
+  with `reload`; update/reload the client before retrying. Do not retry an old
+  account's waiting writes under a different account.
+
 ## Port
 
 Change `Kestrel:Endpoints:Http:Url` to use another port. Keep `127.0.0.1` unless the
 app must be reached from other machines; access from the phone goes through the
-user's own access path (for example Tailscale). There is no login in stage 1, so do not
-expose the port to the internet.
+user's own access path (for example Tailscale). Login is required for data APIs, but
+keep the backend port private and use HTTPS for access from other machines.
 
 The phone must open the app over HTTPS (for example a Tailscale Serve `https://` address).
 Over plain `http://` to another machine the browser does not install the app or run the
 service worker.
+
+### HTTPS reverse proxy (including Tailscale Serve/Funnel)
+
+The app processes `X-Forwarded-Proto` **before** authentication and origin checks,
+with a one-hop limit and the framework's default trusted loopback proxies/networks
+(`127.0.0.0/8` and `::1`). Non-loopback peers cannot spoof the effective HTTPS
+scheme. `X-Forwarded-Host` and `X-Forwarded-For` are not accepted by this middleware.
+The local TLS-terminating proxy must preserve the external `Host`, overwrite/strip
+untrusted incoming forwarded-proto headers, and send `X-Forwarded-Proto: https`.
+Then browser Origin matches the external HTTPS origin and login gets a Secure
+cookie, even though the proxy-to-Kestrel hop is HTTP. Direct localhost HTTP remains
+usable for development. Do not enable the broad
+`ASPNETCORE_FORWARDEDHEADERS_ENABLED` switch or clear trusted proxy lists. A remote
+proxy topology needs a deliberately reviewed explicit trust configuration; it is
+not automatically trusted by this build. Validate a real HTTPS login and write at
+the deployment's public address after upgrade; no production deployment was
+performed as part of the implementation.
 
 ## Offline use
 
@@ -100,6 +203,13 @@ the status says "Synced" first.
 
 ## Label photos (Hermes)
 
+**All enabled users share one Hermes account.** Authenticated members and administrators
+can call `POST /api/recognitions`, `/api/recognitions/by-name` and
+`/api/recognitions/entry-text` using the same configured credentials, provider and model.
+They keep separate CalCalc logins and stored diaries; anonymous and disabled accounts
+cannot use AI. Health flags expose available AI controls to enabled signed-in users.
+Shared upstream tool access is intentional; see the trust boundary below.
+
 The camera icon in the search field of the Add screen sends a photo of a food label to
 Hermes, which reads the name, nutrition values, basis, portion weight and manufacturer.
 The app then shows matching foods from the device and "Create new from label", which
@@ -149,9 +259,14 @@ dotnet user-secrets set "Hermes:Model" "<model>" --project src/CalCalc.Server
 dotnet user-secrets set "Hermes:ReasoningEffort" "medium" --project src/CalCalc.Server
 ```
 
-The Hermes agent may still use its tools while it reads a label; the app asks it not
-to and uses only the checked fields of the answer. Pointing `BaseUrl` at a Hermes
-profile without tools removes this risk without other changes.
+The configured Hermes agent and its tools are shared by all enabled users. This is
+intended for trusted users: an upstream agent may access the original owner's MCP
+history or other resources exposed by its tools. CalCalc's diary APIs, database queries
+and device caches remain per-user, but they do not sandbox the upstream agent.
+Prompt instructions and checked output fields do not provide tool isolation; supplying
+empty `tools` or `toolsets` is not a verified security control. Do not claim private AI
+execution or give this shared privileged agent to untrusted users. No separate Hermes
+login or subscription is required for each CalCalc account.
 
 ### Health check
 
@@ -187,6 +302,7 @@ line has the same category with the correlation id and duration:
 | `unsupported_image` | 415 | Not a JPEG, PNG or WebP image |
 | `bad_request` | 400 | The upload was not a multipart form with the field `image` (for an estimate by name: no name, or a value too long) |
 | `recognition_disabled` | 404 | The Hermes settings are not complete |
+| `recognition_disabled` | 403 | The account is not enabled or initialized for AI access |
 
 "Photo can't be used" comes from the app itself: the photo could not be opened, or
 stayed over 2 MB after shrinking, so it was not sent.
@@ -219,13 +335,19 @@ entry button. Tap it and say what you ate, for example "творог двест�
 text can be corrected before Send. The app then syncs (so foods created on the phone
 are on the server; if the sync fails it says so and still sends) and posts the text
 with the viewed day to `POST /api/recognitions/entry-text`. Hermes finds your foods
-through the CalCalc MCP tools below and answers with entries; the server checks every
+through the shared `search_foods` MCP tool and answers with entries; the server checks every
 food against the database and converts the amounts. The add screen then opens with the
 result: one food opens the usual amount form, filled; several open a list where each
 row can be changed, removed or given another of your foods, then "Save all". A food
 that is not among your foods shows "not in your foods" and is never saved; voice entry
 never creates a food, manufacturer or quick entry. Millilitres are counted as grams
 ("ml counted as g"). Nothing is saved until you save, and Cancel drops everything.
+
+For “same as yesterday” the server embeds only the authenticated caller's food-entry
+history: the preceding seven days, at most 200 entries, excluding tombstones and
+quick-entry notes. This remains true when all accounts use the shared Hermes connection.
+The prompt asks Hermes not to call `recent_entries`, but that is an instruction, not
+a privacy control; the upstream agent's tool access remains shared as described above.
 
 Requirements:
 
@@ -253,12 +375,15 @@ CalCalc serves a read-only MCP endpoint (streamable HTTP) at `/mcp` on its own p
 is off, answering `404`, until `Mcp:Token` is set; then every request needs
 `Authorization: Bearer <token>`, and a missing or wrong token gets `401`. The token is
 compared in constant time and never logged. Because the Funnel address also reaches
-`/mcp`, use a long random token. It has two tools:
+`/mcp`, use a long random token. This is a **legacy-owner credential**, not a
+per-user integration: it maps only to the initialized, enabled fixed owner above.
+An uninitialized or disabled owner causes `401`, even with the correct token.
+A browser cookie cannot select or change this identity. It has two tools:
 
 | Tool | Arguments | Answer |
 |---|---|---|
-| `search_foods` | `query`, `limit` (1–20, default 10) | Your foods that are not archived, in the search order of the app (favourites first): uid, name, manufacturer, basis, kcal/protein/fat/carbs, standard portion grams, barcode |
-| `recent_entries` | `from`, `to` (`yyyy-MM-dd`, at most 7 days; a longer range is cut to the 7 days ending on `to`) | Your food entries in the range: date, logged time (UTC), food uid and name, grams or portion fraction, kcal |
+| `search_foods` | `query`, `limit` (1–20, default 10) | Shared foods that are not archived, ordered by names that start with the query, then by name: the MCP token acts for no user, so no user's favourites or usage rank the result: uid, name, manufacturer, basis, kcal/protein/fat/carbs, standard portion grams, barcode |
+| `recent_entries` | `from`, `to` (`yyyy-MM-dd`, at most 7 days; a longer range is cut to the 7 days ending on `to`) | Only the fixed legacy owner's food entries in the range: date, logged time (UTC), food uid and name, grams or portion fraction, kcal |
 
 Both only read. Their log lines hold the tool name, duration and number of results,
 never the query or names.
@@ -398,7 +523,7 @@ sc.exe start CalCalc
 
 The service account must be able to write to the data and backup folders. Check it
 with `curl http://127.0.0.1:5180/api/health`; a working server answers
-`{"status":"ok","apiVersion":5,"database":"ok","recognitionEnabled":false,"openFoodFactsEnabled":true,"voiceEntryEnabled":false}`
+`{"status":"ok","apiVersion":7,"database":"ok","recognitionEnabled":false,"openFoodFactsEnabled":true,"voiceEntryEnabled":false}`
 (`true` once the Hermes settings are filled).
 
 Other service commands (elevated PowerShell):
@@ -466,14 +591,29 @@ The offline sync (`/api/sync/pull` and `/api/sync/push`) keeps a few things in
 - Deleted entries stay as tombstones (`Entries.DeletedAt` is set) so that every device
   learns of the delete. They are kept for good; they are small, and the app hides them
   everywhere else.
-- `SyncOps` remembers the result of every applied push operation by its id, so a
+- `SyncOps` remembers the result of every applied push operation by `(UserId, OpId)`, so a
   device that sends the same operation again (for example after a lost answer) gets
   the same result and nothing changes twice. Rows are kept for good; a few dozen a
   day is a few thousand a year.
 - `SyncCounters` holds the last change number. Database triggers keep it and the
   `ChangeSeq` columns up to date; do not edit these by hand.
 
-Upgrading to this version runs the `OfflineSync` migration (with the usual
-pre-migration backup): every existing food, manufacturer and portion gets a sync id,
-and every food, manufacturer and entry gets a change number (a portion change gives
-its food a new number).
+The multi-user upgrade applies `Users`, `PrivateEntries`, `RestoreEntryTriggers`,
+`PrivateSyncOps` and `PerUserFoodState` (food favourites and counters move to the
+`FoodUserStates` table, keyed by user and food; two more sync triggers) after the earlier
+migrations, with the usual verified
+pre-migration backup. Active entries, deleted tombstones and operation results keep
+their contents and are assigned to the fixed legacy owner. Change numbers and the
+nine sync triggers are retained/restored, including the entry triggers SQLite loses
+when rebuilding its table for a foreign key. Identical operation IDs from different
+users are independent. The design-time EF factory uses an in-memory database and
+does not start the host or open installed configuration.
+
+Before upgrading, sync all legacy devices and retain the pre-migration backup.
+Server migrations do not recover unsent edits left in an old browser database.
+After upgrading, sign into the intended account and reload the version-7 client.
+Never downgrade the schema in place: different users may now have the same OpId,
+which cannot fit the old primary key. To roll back, stop the service and restore
+both the pre-upgrade database and matching old application build. Restoring a
+backup also restores its account/password/enablement state: recheck access and
+rotate affected credentials as needed.

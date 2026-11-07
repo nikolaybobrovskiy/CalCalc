@@ -51,7 +51,7 @@ public sealed partial class CalCalcTools(CalCalcDbContext db, FoodSearch search,
     public const int MaxRangeDays = 7;
 
     [McpServerTool(Name = SearchFoodsName, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Searches the user's own foods in CalCalc (archived foods are left out). Favourites come first, then names that start with the query, then the most used. "
+    [Description("Searches the foods in CalCalc (archived foods are left out). Names that start with the query come first, then the others by name. "
         + "The text is matched inside the food name and the manufacturer name, ignoring case; search with a short word or the start of a word (for example \"творог\"), not a whole sentence. "
         + "An 8- or 13-digit barcode finds the food with that barcode. Kcal, protein, fat and carbs are per 100 g when basis is Per100g and per one standard portion when basis is PerPortion.")]
     public async Task<IReadOnlyList<McpFood>> SearchFoodsAsync(
@@ -61,7 +61,8 @@ public sealed partial class CalCalcTools(CalCalcDbContext db, FoodSearch search,
     {
         var stopwatch = Stopwatch.StartNew();
         var take = Math.Clamp(limit ?? DefaultSearchLimit, 1, MaxSearchLimit);
-        var found = await search.SearchAsync(query, take, cancellationToken);
+        // The shared token acts for no user: no user's favourites or usage may rank the result.
+        var found = await search.SearchSharedAsync(query, take, cancellationToken);
 
         var ids = found.Select(f => f.Id).ToList();
         var uids = await db.Foods.AsNoTracking()

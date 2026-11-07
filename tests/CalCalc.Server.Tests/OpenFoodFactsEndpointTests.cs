@@ -302,7 +302,7 @@ public sealed class OpenFoodFactsEndpointTests : IClassFixture<OpenFoodFactsAppF
     {
         await using var off = _factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, configuration) =>
             configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["OpenFoodFacts:Enabled"] = "false" })));
-        using var client = off.CreateClient();
+        using var client = await TestAppFactory.AuthenticateAsync(off.CreateClient());
 
         using var response = await client.GetAsync(new Uri($"/api/barcodes/{Code}/openfoodfacts", UriKind.Relative));
         var health = await Api.GetJsonAsync(client, "/api/health");

@@ -8,6 +8,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '@/api/client'
 import type { DayView as Day, EntryTextView, HealthView } from '@/api/types'
 import { SYNC_FAILED_NOTE, VOICE_OFFLINE } from '@/composables/useVoiceEntry'
+import { localAccountId, selectLocalAccount } from '@/data/db'
 import DayView from './DayView.vue'
 
 const api = vi.hoisted(() => ({ getHealth: vi.fn(), entryText: vi.fn() }))
@@ -314,6 +315,26 @@ describe('when the browser does not cooperate', () => {
 })
 
 describe('sending', () => {
+  it.each(['sync', 'request'])('does not transfer an old account answer across an account change during %s', async (stage) => {
+    let release: () => void = () => {}
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    if (stage === 'sync') sync.appSync.syncNow.mockImplementation(() => pending)
+    api.entryText.mockImplementation(async () => {
+      if (stage === 'request') await pending
+      return ANSWER
+    })
+    await open()
+    await say('private meal')
+    await wrapper.find('[data-test="voice-send"]').trigger('click')
+    await flushPromises()
+    await selectLocalAccount({ id: '00000000-0000-4000-8000-000000000002', isLegacyOwner: false })
+    release()
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('day')
+    expect(router.options.history.state.voice).toBeUndefined()
+    if (stage === 'sync') expect(api.entryText).not.toHaveBeenCalled()
+  })
+
   it('syncs first, sends the edited text for the day and opens the add screen with the answer', async () => {
     api.entryText.mockImplementation(async () => {
       sync.order.push('request')
@@ -331,6 +352,7 @@ describe('sending', () => {
     expect(router.currentRoute.value.name).toBe('add')
     expect(router.currentRoute.value.query.date).toBe(DATE)
     expect(JSON.parse((router.options.history.state as { voice: string }).voice)).toEqual(ANSWER)
+    expect(router.options.history.state.calcalcUserId).toBe(localAccountId())
   })
 
   it('still sends when the sync failed, and says so', async () => {

@@ -17,6 +17,53 @@ namespace CalCalc.Server.Data.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.13");
 
+            modelBuilder.Entity("CalCalc.Server.Data.Entities.AppUser", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsAdmin")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsEnabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("NormalizedUsername")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PasswordHash")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SecurityStamp")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Username")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NormalizedUsername")
+                        .IsUnique();
+
+                    b.ToTable("Users");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("4ca1ca1c-0000-4000-8000-000000000001"),
+                            IsAdmin = true,
+                            IsEnabled = true,
+                            NormalizedUsername = "LEGACY-OWNER-UNINITIALIZED",
+                            SecurityStamp = "uninitialized",
+                            Username = "legacy-owner-uninitialized"
+                        });
+                });
+
             modelBuilder.Entity("CalCalc.Server.Data.Entities.Entry", b =>
                 {
                     b.Property<Guid>("Id")
@@ -113,6 +160,11 @@ namespace CalCalc.Server.Data.Migrations
                         .HasPrecision(18, 1)
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid>("UserId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue(new Guid("4ca1ca1c-0000-4000-8000-000000000001"));
+
                     b.HasKey("Id");
 
                     b.HasIndex("ChangeSeq");
@@ -120,6 +172,8 @@ namespace CalCalc.Server.Data.Migrations
                     b.HasIndex("Date");
 
                     b.HasIndex("FoodId");
+
+                    b.HasIndex("UserId");
 
                     b.ToTable("Entries", t =>
                         {
@@ -168,14 +222,8 @@ namespace CalCalc.Server.Data.Migrations
                     b.Property<bool>("IsArchived")
                         .HasColumnType("INTEGER");
 
-                    b.Property<bool>("IsFavorite")
-                        .HasColumnType("INTEGER");
-
                     b.Property<decimal>("Kcal")
                         .HasPrecision(18, 1)
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime?>("LastUsedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("ManufacturerId")
@@ -207,9 +255,6 @@ namespace CalCalc.Server.Data.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
 
-                    b.Property<int>("UseCount")
-                        .HasColumnType("INTEGER");
-
                     b.HasKey("Id");
 
                     b.HasIndex("Barcode")
@@ -231,6 +276,48 @@ namespace CalCalc.Server.Data.Migrations
                             t.HasTrigger("Foods_ChangeSeq_Insert");
 
                             t.HasTrigger("Foods_ChangeSeq_Update");
+                        });
+                });
+
+            modelBuilder.Entity("CalCalc.Server.Data.Entities.FoodUserState", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("FoodId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("ChangeSeq")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0L);
+
+                    b.Property<DateTime>("FavoriteArrivedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("FavoriteEditedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsFavorite")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("LastUsedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("UseCount")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("UserId", "FoodId");
+
+                    b.HasIndex("ChangeSeq");
+
+                    b.HasIndex("FoodId");
+
+                    b.ToTable("FoodUserStates", t =>
+                        {
+                            t.HasTrigger("FoodUserStates_ChangeSeq_Insert");
+
+                            t.HasTrigger("FoodUserStates_ChangeSeq_Update");
                         });
                 });
 
@@ -342,6 +429,11 @@ namespace CalCalc.Server.Data.Migrations
 
             modelBuilder.Entity("CalCalc.Server.Data.Entities.SyncOp", b =>
                 {
+                    b.Property<Guid>("UserId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue(new Guid("4ca1ca1c-0000-4000-8000-000000000001"));
+
                     b.Property<Guid>("OpId")
                         .HasColumnType("TEXT");
 
@@ -352,7 +444,7 @@ namespace CalCalc.Server.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
-                    b.HasKey("OpId");
+                    b.HasKey("UserId", "OpId");
 
                     b.ToTable("SyncOps");
                 });
@@ -363,6 +455,12 @@ namespace CalCalc.Server.Data.Migrations
                         .WithMany()
                         .HasForeignKey("FoodId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CalCalc.Server.Data.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
 
                     b.Navigation("Food");
                 });
@@ -377,6 +475,23 @@ namespace CalCalc.Server.Data.Migrations
                     b.Navigation("Manufacturer");
                 });
 
+            modelBuilder.Entity("CalCalc.Server.Data.Entities.FoodUserState", b =>
+                {
+                    b.HasOne("CalCalc.Server.Data.Entities.Food", "Food")
+                        .WithMany("UserStates")
+                        .HasForeignKey("FoodId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CalCalc.Server.Data.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Food");
+                });
+
             modelBuilder.Entity("CalCalc.Server.Data.Entities.Portion", b =>
                 {
                     b.HasOne("CalCalc.Server.Data.Entities.Food", "Food")
@@ -388,9 +503,20 @@ namespace CalCalc.Server.Data.Migrations
                     b.Navigation("Food");
                 });
 
+            modelBuilder.Entity("CalCalc.Server.Data.Entities.SyncOp", b =>
+                {
+                    b.HasOne("CalCalc.Server.Data.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CalCalc.Server.Data.Entities.Food", b =>
                 {
                     b.Navigation("Portions");
+
+                    b.Navigation("UserStates");
                 });
 #pragma warning restore 612, 618
         }

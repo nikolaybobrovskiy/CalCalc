@@ -176,7 +176,16 @@ public static partial class RecognitionEndpoints
         HermesResult result;
         try
         {
-            result = await client.EntryTextAsync(EntryTextPrompt.User(text, date), cancellationToken);
+            // Use the authenticated caller's filtered DB history even though the Hermes
+            // connection and its tool access are shared. Bound the date window and size.
+            var from = DateOnly.FromDayNumber(Math.Max(0, date.DayNumber - 7));
+            var history = await db.Entries.AsNoTracking()
+                .Where(e => e.Kind == EntryKind.Food && e.Food != null && e.Date >= from && e.Date < date)
+                .OrderByDescending(e => e.Date).ThenByDescending(e => e.LoggedAt)
+                .Take(200)
+                .Select(e => new McpEntry(e.Date, e.LoggedAt, e.Food!.Uid, e.FoodName, e.Grams, e.PortionFraction, e.Kcal))
+                .ToListAsync(cancellationToken);
+            result = await client.EntryTextAsync(EntryTextPrompt.User(text, date, history), cancellationToken);
         }
         finally
         {

@@ -111,7 +111,7 @@ describe('EntryEditView leaving and late answers', () => {
     for (const key of ['kcalPer100g', 'proteinPer100g', 'fatPer100g', 'carbsPer100g', 'kcalPerPortion', 'proteinPerPortion', 'fatPerPortion', 'carbsPerPortion']) {
       delete old[key]
     }
-    window.history.replaceState({ entry: JSON.stringify(old) }, '')
+    window.history.replaceState({ calcalcUserId: '00000000-0000-4000-8000-000000000099', entry: JSON.stringify(old) }, '')
     try {
       await open()
       expect(api.getDay).toHaveBeenCalled()

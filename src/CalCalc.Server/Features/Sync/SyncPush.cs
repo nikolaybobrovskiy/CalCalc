@@ -181,6 +181,11 @@ public static class SyncPush
             {
                 await ApplyFirstAsync(o => o.Type == SyncOpType.UpsertFood && o.Food?.Uid == foodUid, cancellationToken);
             }
+            else if (op.Type == SyncOpType.SetFavorite && op.Favorite?.FoodUid is { } favoriteUid
+                && !await db.Foods.AnyAsync(f => f.Uid == favoriteUid, cancellationToken))
+            {
+                await ApplyFirstAsync(o => o.Type == SyncOpType.UpsertFood && o.Food?.Uid == favoriteUid, cancellationToken);
+            }
 
             results[index] = await ApplyAsync(op, cancellationToken);
         }
@@ -229,17 +234,19 @@ public static class SyncPush
                 SyncOpType.UpsertManufacturer => await UpsertManufacturerAsync(opId, op.Manufacturer!, editedAt, arrivedAt, cancellationToken),
                 SyncOpType.UpsertFood => await UpsertFoodAsync(opId, op.Food!, editedAt, arrivedAt, cancellationToken),
                 SyncOpType.UpsertEntry => await UpsertEntryAsync(opId, op.Entry!, editedAt, arrivedAt, cancellationToken),
+                SyncOpType.SetFavorite => await SetFavoriteAsync(opId, op.Favorite!, editedAt, arrivedAt, cancellationToken),
                 _ => await DeleteEntryAsync(opId, op.EntryId!.Value, editedAt, arrivedAt, cancellationToken),
             };
 
             if (result.Status != SyncOpStatus.Rejected)
             {
-                db.SyncOps.Add(new SyncOp { OpId = opId, ArrivedAt = arrivedAt, Result = JsonSerializer.Serialize(result, options) });
+                db.SyncOps.Add(new SyncOp { UserId = db.CurrentUserId, OpId = opId, ArrivedAt = arrivedAt, Result = JsonSerializer.Serialize(result, options) });
             }
 
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
+                await ApplyLegacyFavoriteAsync(op, result, editedAt, arrivedAt, cancellationToken);
             }
             catch (DbUpdateException ex) when (op.Type == SyncOpType.UpsertFood && DbErrors.IsBarcodeViolation(ex))
             {
@@ -257,6 +264,27 @@ public static class SyncPush
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// A food change that the app before per-user favourites queued carries the flag. It still
+        /// counts, as the caller's own flag with the change's time, whether the shared food change was
+        /// applied or lost to a newer catalogue edit (the flag is independent of that conflict).
+        /// </summary>
+        private async Task ApplyLegacyFavoriteAsync(
+            PushOp op, PushResult result, DateTime editedAt, DateTime arrivedAt, CancellationToken cancellationToken)
+        {
+            if (op.Type != SyncOpType.UpsertFood || result.Status is not (SyncOpStatus.Applied or SyncOpStatus.Superseded) || op.Food?.IsFavorite is not { } favorite)
+            {
+                return;
+            }
+
+            var uid = op.Food.Uid!.Value;
+            var foodId = await db.Foods.AsNoTracking().Where(f => f.Uid == uid).Select(f => (int?)f.Id).SingleOrDefaultAsync(cancellationToken);
+            if (foodId is not null)
+            {
+                await FoodStates.SetFavoriteAsync(db, foodId.Value, favorite, editedAt, arrivedAt, cancellationToken);
+            }
         }
 
         private static void CheckOp(PushOp op, ValidationErrors errors)
@@ -281,6 +309,14 @@ public static class SyncPush
                     break;
                 case SyncOpType.UpsertEntry:
                     RequireId(errors, op.Entry, op.Entry?.Id, "entry", "entry.id");
+                    break;
+                case SyncOpType.SetFavorite:
+                    RequireId(errors, op.Favorite, op.Favorite?.FoodUid, "favorite", "favorite.foodUid");
+                    if (op.Favorite is not null && op.Favorite.IsFavorite is null)
+                    {
+                        errors.Add("favorite.isFavorite", "Required.");
+                    }
+
                     break;
                 case SyncOpType.DeleteEntry:
                     if (op.EntryId is null || op.EntryId == Guid.Empty)
@@ -430,7 +466,6 @@ public static class SyncPush
             food.Fat = state.Fat!.Value;
             food.Carbs = state.Carbs!.Value;
             food.StandardPortionGrams = state.StandardPortionGrams;
-            food.IsFavorite = state.IsFavorite;
             food.IsArchived = state.IsArchived;
             food.Source = state.Source!.Value;
             food.Barcode = state.ToFoodInput().NormalizedBarcode;
@@ -461,7 +496,8 @@ public static class SyncPush
             Guid opId, EntryState state, DateTime editedAt, DateTime arrivedAt, CancellationToken cancellationToken)
         {
             var id = state.Id!.Value;
-            var existing = await db.Entries.IgnoreQueryFilters().SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+            if (await db.IsForeignEntryAsync(id, cancellationToken)) return Rejected(opId, "entryId", "Entry id is unavailable.");
+            var existing = await db.Entries.IgnoreQueryFilters(["Deleted"]).SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
             if (existing?.DeletedAt is not null)
             {
                 return new PushResult(opId, SyncOpStatus.Deleted, null, null);
@@ -533,18 +569,34 @@ public static class SyncPush
 
             if (existing is null && food is not null)
             {
-                // Counted in SQL like the create endpoint, so parallel entries for the same food each count.
-                await db.Foods
-                    .Where(f => f.Id == food.Id)
-                    .ExecuteUpdateAsync(
-                        s => s.SetProperty(f => f.UseCount, f => f.UseCount + 1)
-                            .SetProperty(
-                                f => f.LastUsedAt,
-                                f => f.LastUsedAt == null || f.LastUsedAt < editedAt ? editedAt : f.LastUsedAt),
-                        cancellationToken);
+                // Counted for the pushing user only, in SQL like the create endpoint, so parallel entries for the same food each count.
+                await FoodStates.RecordUseAsync(db, food.Id, editedAt, cancellationToken);
             }
 
             return new PushResult(opId, SyncOpStatus.Applied, null, null);
+        }
+
+        // ---- favourites -------------------------------------------------------------------
+
+        /// <summary>
+        /// The calling user's own favourite flag of a shared food. Last change wins per user and
+        /// food by device edit time (arrival breaks a tie); other users' flags and the food row
+        /// are not touched.
+        /// </summary>
+        private async Task<PushResult> SetFavoriteAsync(
+            Guid opId, FavoriteState state, DateTime editedAt, DateTime arrivedAt, CancellationToken cancellationToken)
+        {
+            var uid = state.FoodUid!.Value;
+            var foodId = await db.Foods.AsNoTracking().Where(f => f.Uid == uid).Select(f => (int?)f.Id).SingleOrDefaultAsync(cancellationToken);
+            if (foodId is null)
+            {
+                var errors = new ValidationErrors();
+                errors.Add("favorite.foodUid", "The food does not exist.");
+                return Rejected(opId, errors);
+            }
+
+            var stored = await FoodStates.SetFavoriteAsync(db, foodId.Value, state.IsFavorite!.Value, editedAt, arrivedAt, cancellationToken);
+            return new PushResult(opId, stored ? SyncOpStatus.Applied : SyncOpStatus.Superseded, null, null);
         }
 
         private static void CheckQuick(EntryState state, ValidationErrors errors)
@@ -753,7 +805,8 @@ public static class SyncPush
         private async Task<PushResult> DeleteEntryAsync(
             Guid opId, Guid id, DateTime editedAt, DateTime arrivedAt, CancellationToken cancellationToken)
         {
-            var existing = await db.Entries.IgnoreQueryFilters().SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+            if (await db.IsForeignEntryAsync(id, cancellationToken)) return Rejected(opId, "entryId", "Entry id is unavailable.");
+            var existing = await db.Entries.IgnoreQueryFilters(["Deleted"]).SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
             if (existing is null)
             {
                 db.Entries.Add(new Entry

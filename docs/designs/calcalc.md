@@ -2419,9 +2419,9 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     else `401` with `WWW-Authenticate: Bearer`. The token is never logged; the
     SDK's own log category is held at Warning. Tools (only these two, both
     marked read-only; queries are no-tracking and nothing saves):
-    *   `search_foods(query, limit?)`: `FoodSearch` with `limit` clamped to
-        1–20 (default 10), so archived foods are left out and favourites
-        come first; each food: `uid`, `name`, `manufacturer`, `basis`,
+    *   `search_foods(query, limit?)`: `FoodSearch.SearchSharedAsync` with `limit` clamped to
+        1–20 (default 10), so archived foods are left out and no user's favourites or usage rank the result (the shared token acts for no user; names that start with the query, then name);
+        each food: `uid`, `name`, `manufacturer`, `basis`,
         `kcal`, `protein`, `fat`, `carbs` (as printed for the basis),
         `standardPortionGrams`, `barcode`.
     *   `recent_entries(from, to)`: dates `yyyy-MM-dd`, `to` not before
@@ -2509,7 +2509,7 @@ also `npm ci && npm run build && npm test && npm run lint` in `web/`.
     everything. Nothing is saved before Save or Save all.
 *   **Tests**: server MCP (official client over the test server): no token →
     404 (also not index.html), wrong or missing token → 401, the right token
-    lists exactly the two read-only tools; `search_foods` favourites first,
+    lists exactly the two read-only tools; `search_foods` ranked by name only,
     archived left out, values, limit cap; `recent_entries` range, 7-day cap,
     amounts, bad range → tool error; no database write. Endpoint (fake
     Hermes): grams; portions of a per-portion food, a portion-only food and

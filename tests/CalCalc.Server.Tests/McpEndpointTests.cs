@@ -57,9 +57,9 @@ public sealed class McpOffTests(TestAppFactory factory) : IClassFixture<TestAppF
 /// <summary>The MCP endpoint and its two read-only tools, through the official MCP client.</summary>
 public sealed class McpEndpointTests(McpAppFactory factory) : IClassFixture<McpAppFactory>
 {
-    private async Task<McpClient> ConnectAsync(string token = McpAppFactory.Token)
+    private async Task<McpClient> ConnectAsync(string token = McpAppFactory.Token, HttpClient? client = null)
     {
-        var http = factory.CreateClient();
+        var http = client ?? factory.CreateAnonymousClient();
         var transport = new HttpClientTransport(
             new HttpClientTransportOptions
             {
@@ -121,7 +121,7 @@ public sealed class McpEndpointTests(McpAppFactory factory) : IClassFixture<McpA
     }
 
     [Fact]
-    public async Task SearchFoodsRanksFavouritesFirstAndLeavesOutArchivedFoods()
+    public async Task SearchFoodsLeavesOutArchivedFoodsAndRanksOnlyByNameNotByAnyUsersFavourites()
     {
         var word = Api.Token();
         using var http = factory.CreateClient();
@@ -146,15 +146,49 @@ public sealed class McpEndpointTests(McpAppFactory factory) : IClassFixture<McpA
 
         var foods = result.EnumerateArray().ToList();
         Assert.Equal(2, foods.Count);
-        Assert.Equal((await UidAsync(favourite.Id())).ToString(), foods[0].GetProperty("uid").GetString());
-        Assert.Equal($"{word} творог 9%", foods[0].GetProperty("name").GetString());
-        Assert.Equal("Per100g", foods[0].GetProperty("basis").GetString());
-        Assert.Equal(110m, foods[0].GetProperty("kcal").GetDecimal());
-        Assert.Equal(4.2m, foods[0].GetProperty("protein").GetDecimal());
-        Assert.Equal(180m, foods[0].GetProperty("standardPortionGrams").GetDecimal());
-        Assert.Equal("4600605012345", foods[0].GetProperty("barcode").GetString());
-        Assert.Equal((await UidAsync(plain.Id())).ToString(), foods[1].GetProperty("uid").GetString());
+        // Name order, though the 9% food is the owner's favourite and the 5% one is the used one.
+        Assert.Equal((await UidAsync(plain.Id())).ToString(), foods[0].GetProperty("uid").GetString());
+        Assert.Equal((await UidAsync(favourite.Id())).ToString(), foods[1].GetProperty("uid").GetString());
+        Assert.Equal($"{word} творог 9%", foods[1].GetProperty("name").GetString());
+        Assert.Equal("Per100g", foods[1].GetProperty("basis").GetString());
+        Assert.Equal(110m, foods[1].GetProperty("kcal").GetDecimal());
+        Assert.Equal(4.2m, foods[1].GetProperty("protein").GetDecimal());
+        Assert.Equal(180m, foods[1].GetProperty("standardPortionGrams").GetDecimal());
+        Assert.Equal("4600605012345", foods[1].GetProperty("barcode").GetString());
         Assert.Equal(before, await DatabaseState.ReadAsync(factory));
+    }
+
+    [Fact]
+    public async Task SearchFoodsRankingIgnoresTheLegacyOwnersAndEveryMembersFavouritesAndUsage()
+    {
+        var word = Api.Token();
+        using var owner = factory.CreateClient();
+        var buckwheat = await Api.CreateFoodAsync(owner, $"{word} гречка варёная");
+        var rice = await Api.CreateFoodAsync(owner, $"{word} рис отварной");
+        var username = Api.Token();
+        using (var create = await owner.PostAsJsonAsync("/api/admin/users", new { username, password = "member-password-123!", isAdmin = false }))
+        {
+            Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        }
+
+        using var member = await factory.LoginAsync(username, "member-password-123!");
+        using (var favourite = await member.PostAsync(new Uri($"/api/foods/{rice.Id()}/favorite", UriKind.Relative), null))
+        {
+            Assert.Equal(HttpStatusCode.NoContent, favourite.StatusCode);
+        }
+
+        await Api.LogGramsAsync(member, rice.Id(), 150);
+        await Api.LogGramsAsync(member, rice.Id(), 150);
+        await Api.LogGramsAsync(owner, rice.Id(), 200);
+        await using var mcp = await ConnectAsync();
+
+        var result = Json(await mcp.CallToolAsync("search_foods", new Dictionary<string, object?> { ["query"] = word }));
+
+        // The shared token has no user of its own: neither the member's favourite and two uses of
+        // rice nor the owner's own use of rice decides the order; the names do (г before р).
+        Assert.Equal(
+            [$"{word} гречка варёная", $"{word} рис отварной"],
+            result.EnumerateArray().Select(f => f.GetProperty("name").GetString()!).ToArray());
     }
 
     [Fact]
@@ -238,6 +272,47 @@ public sealed class McpEndpointTests(McpAppFactory factory) : IClassFixture<McpA
         Assert.Equal(200m, Assert.Single(oneDay.GetProperty("entries").EnumerateArray()).GetProperty("grams").GetDecimal());
 
         Assert.Equal(before, await DatabaseState.ReadAsync(factory));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BearerHistoryAlwaysBelongsToLegacyOwnerNotBrowserCookie(bool memberCookie)
+    {
+        using var owner = factory.CreateClient();
+        var username = Api.Token();
+        using var created = await owner.PostAsJsonAsync("/api/admin/users", new { username, password = "member-password-123!", isAdmin = false });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var member = await factory.LoginAsync(username, "member-password-123!");
+        var ownerFood = await Api.CreateFoodAsync(owner, "owner-private-" + Api.Token());
+        var memberFood = await Api.CreateFoodAsync(member, "member-private-" + Api.Token());
+        await Api.LogGramsAsync(owner, ownerFood.Id(), 123, "2026-09-17");
+        await Api.LogGramsAsync(member, memberFood.Id(), 456, "2026-09-17");
+        await using var mcp = await ConnectAsync(client: memberCookie ? member : factory.CreateAnonymousClient());
+        var result = Json(await mcp.CallToolAsync("recent_entries", new Dictionary<string, object?> { ["from"] = "2026-09-17", ["to"] = "2026-09-17" }));
+        var names = result.GetProperty("entries").EnumerateArray().Select(e => e.GetProperty("foodName").GetString()).ToList();
+        Assert.Contains(ownerFood.GetProperty("name").GetString(), names);
+        Assert.DoesNotContain(memberFood.GetProperty("name").GetString(), names);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BearerRejectsDisabledOrUninitializedOwner(bool uninitialized)
+    {
+        using var isolated = new McpAppFactory();
+        using var client = isolated.CreateAnonymousClient();
+        using (var scope = isolated.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
+            var owner = await db.Users.SingleAsync(u => u.Id == CalCalc.Server.Data.Entities.AppUser.LegacyOwnerId);
+            if (uninitialized) owner.PasswordHash = null;
+            else owner.IsEnabled = false;
+            await db.SaveChangesAsync();
+        }
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", McpAppFactory.Token);
+        using var response = await client.GetAsync("/mcp");
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [Theory]

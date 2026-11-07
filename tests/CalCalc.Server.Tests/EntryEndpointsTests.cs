@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using CalCalc.Server.Data;
+using CalCalc.Server.Data.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -370,7 +371,7 @@ public sealed class EntryEndpointsTests(TestAppFactory factory) : IClassFixture<
         Assert.Single(day.GetProperty("entries").EnumerateArray(), e => e.GetProperty("id").GetGuid() == id);
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
-        Assert.Equal(1, (await db.Foods.AsNoTracking().SingleAsync(f => f.Id == food.Id())).UseCount);
+        Assert.Equal(1, (await db.FoodUserStates.AsNoTracking().SingleAsync(s => s.FoodId == food.Id())).UseCount);
     }
 
     [Fact]
@@ -389,7 +390,7 @@ public sealed class EntryEndpointsTests(TestAppFactory factory) : IClassFixture<
 
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
-        var stored = await db.Foods.AsNoTracking().SingleAsync(f => f.Id == food.Id());
+        var stored = await db.FoodUserStates.AsNoTracking().SingleAsync(s => s.FoodId == food.Id());
         Assert.Equal(4, stored.UseCount);
         Assert.NotNull(stored.LastUsedAt);
     }
@@ -399,12 +400,13 @@ public sealed class EntryEndpointsTests(TestAppFactory factory) : IClassFixture<
     {
         using var client = factory.CreateClient();
         var food = await Api.CreateFoodAsync(client, $"Green tea {Api.Token()}", b => b["kcal"] = 1m);
-        // Stands in for a newer entry that committed first.
+        // Stands in for a newer entry of this user that committed first.
         var later = DateTime.UtcNow.AddMinutes(5);
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
-            await db.Foods.Where(f => f.Id == food.Id()).ExecuteUpdateAsync(s => s.SetProperty(f => f.LastUsedAt, later));
+            db.FoodUserStates.Add(new FoodUserState { FoodId = food.Id(), UseCount = 1, LastUsedAt = later });
+            await db.SaveChangesAsync();
         }
 
         await Api.LogGramsAsync(client, food.Id(), 200m, "2026-10-20");
@@ -412,9 +414,9 @@ public sealed class EntryEndpointsTests(TestAppFactory factory) : IClassFixture<
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
-            var stored = await db.Foods.AsNoTracking().SingleAsync(f => f.Id == food.Id());
+            var stored = await db.FoodUserStates.AsNoTracking().SingleAsync(s => s.FoodId == food.Id());
             Assert.Equal(later, stored.LastUsedAt);
-            Assert.Equal(1, stored.UseCount);
+            Assert.Equal(2, stored.UseCount);
         }
     }
 

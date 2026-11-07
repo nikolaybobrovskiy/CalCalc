@@ -32,6 +32,27 @@ public class TestAppFactory : WebApplicationFactory<Program>
         Directory.CreateDirectory(RootFolder);
     }
 
+    public HttpClient CreateAnonymousClient() => base.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+    public new HttpClient CreateClient() => LoginAsync("test-owner", "test-owner-password-123!").GetAwaiter().GetResult();
+
+    public new HttpClient CreateClient(WebApplicationFactoryClientOptions options) =>
+        AuthenticateAsync(base.CreateClient(options)).GetAwaiter().GetResult();
+
+    public Task<HttpClient> LoginAsync(string username, string password) =>
+        AuthenticateAsync(CreateAnonymousClient(), username, password);
+
+    public static async Task<HttpClient> AuthenticateAsync(HttpClient client, string username = "test-owner", string password = "test-owner-password-123!")
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        client.DefaultRequestHeaders.Add("X-CalCalc-Request", "1");
+        using var response = await System.Net.Http.Json.HttpClientJsonExtensions.PostAsJsonAsync(client, "/api/auth/login", new { username, password });
+        response.EnsureSuccessStatusCode();
+        var user = await System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<System.Text.Json.JsonElement>(response.Content);
+        client.DefaultRequestHeaders.Add("X-CalCalc-User", user.GetProperty("id").GetString());
+        return client;
+    }
+
     public string RootFolder { get; }
 
     public string DataFolder => Path.Combine(RootFolder, "data");
@@ -55,6 +76,8 @@ public class TestAppFactory : WebApplicationFactory<Program>
             {
                 ["Storage:DataFolder"] = DataFolder,
                 ["Backup:Folder"] = BackupFolder,
+                ["Auth:BootstrapUsername"] = "test-owner",
+                ["Auth:BootstrapPassword"] = "test-owner-password-123!",
             }));
 
         builder.ConfigureTestServices(ConfigureTestServices);

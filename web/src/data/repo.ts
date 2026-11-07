@@ -11,6 +11,7 @@ import type {
   EntryView,
   FoodInput,
   FoodSearchItem,
+  FavoriteState,
   FoodState,
   FoodView,
   ManufacturerView,
@@ -27,6 +28,7 @@ import { newUuid } from '@/lib/uuid'
 import { notifyLocalWrite } from './changes'
 import {
   entryKey,
+  favoriteKey,
   foodKey,
   manufacturerKey,
   readTx,
@@ -128,12 +130,16 @@ export function foodState(food: LocalFood): FoodState {
     fat: food.fat,
     carbs: food.carbs,
     standardPortionGrams: food.standardPortionGrams,
-    isFavorite: food.isFavorite,
     isArchived: food.isArchived,
     source: food.source,
     portions: food.portions.map((p) => ({ uid: p.uid, name: p.name, grams: p.grams })),
     barcode: food.barcode ?? null,
   }
+}
+
+/** The user's own flag of a food; sent apart from the shared food. */
+export function favoriteState(food: LocalFood): FavoriteState {
+  return { foodUid: food.uid, isFavorite: food.isFavorite }
 }
 
 export function entryState(entry: LocalEntry): EntryState {
@@ -623,6 +629,10 @@ export async function createEntry(body: EntryCreate, _signal?: AbortSignal): Pro
     await tx.objectStore('foods').put(food!)
     if (isNewFood) {
       await enqueue(tx, foodKey(food!.uid), food!.name, before, { type: 'UpsertFood', food: foodState(food!) })
+      if (food!.isFavorite) {
+        // The flag is the logging user's own: it goes after the food and before the entry.
+        await enqueue(tx, favoriteKey(food!.uid), food!.name, null, { type: 'SetFavorite', favorite: favoriteState(food!) })
+      }
     }
     await entries.add(entry)
     await enqueue(tx, entryKey(entry.id), entryName(entry), null, { type: 'UpsertEntry', entry: entryState(entry) })
@@ -832,8 +842,14 @@ export async function getFood(id: string, _signal?: AbortSignal): Promise<FoodVi
   })
 }
 
-/** Changes a food the way `fn` says and queues the whole food for sync. */
-async function changeFood(id: string, fn: (tx: WriteTx, food: LocalFood) => Promise<void> | void): Promise<FoodView> {
+/**
+ * Changes a food the way `fn` says. The shared food is queued as a whole unless only the user's
+ * own favourite flag changed; a changed flag is queued apart (`SetFavorite`), so it never carries
+ * the shared fields and a food change never carries the flag.
+ */
+async function changeFood(
+  id: string, fn: (tx: WriteTx, food: LocalFood) => Promise<void> | void, sendFlag = false,
+): Promise<FoodView> {
   const view = await transact(async (tx) => {
     const foods = tx.objectStore('foods')
     const food = await foods.get(id)
@@ -842,9 +858,20 @@ async function changeFood(id: string, fn: (tx: WriteTx, food: LocalFood) => Prom
     }
     const before = structuredClone(food)
     await fn(tx, food)
-    food.editedAt = nowIso()
+    // A toggle always goes to the server, even to the value the device already shows: the device may not have seen another device's flag yet.
+    const flagChanged = sendFlag || food.isFavorite !== before.isFavorite
+    const sharedChanged = JSON.stringify(foodState(food)) !== JSON.stringify(foodState(before))
+    const queueFood = sharedChanged || !flagChanged
+    if (queueFood) {
+      food.editedAt = nowIso()
+    }
     await foods.put(food)
-    await enqueue(tx, foodKey(id), food.name, before, { type: 'UpsertFood', food: foodState(food) })
+    if (queueFood) {
+      await enqueue(tx, foodKey(id), food.name, before, { type: 'UpsertFood', food: foodState(food) })
+    }
+    if (flagChanged) {
+      await enqueue(tx, favoriteKey(id), food.name, before, { type: 'SetFavorite', favorite: favoriteState(food) })
+    }
     return toFoodView(food, await manufacturerNames(tx))
   })
   notifyLocalWrite()
@@ -869,7 +896,7 @@ export function updateFood(id: string, input: FoodInput, _signal?: AbortSignal):
 export async function setFavorite(id: string, favorite: boolean, _signal?: AbortSignal): Promise<void> {
   await changeFood(id, (_tx, food) => {
     food.isFavorite = favorite
-  })
+  }, true)
 }
 
 /** Archives a food: it leaves search; entries that use it stay. */

@@ -7,7 +7,7 @@ import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError } from '@/api/client'
 import { appSync } from '@/data/appSync'
-import { entryKey } from '@/data/db'
+import { entryKey, localAccountId } from '@/data/db'
 import { deleteEntry, getDay, getFood, updateEntry } from '@/data/repo'
 import { formErrorsOf, rejectionOf } from '@/data/syncStatus'
 import type { EntryUpdate, EntryView, FoodView } from '@/api/types'
@@ -131,8 +131,9 @@ function onAmount(value: AmountValue): void {
 }
 
 function readHistoryEntry(): EntryView | null {
-  const state = window.history.state as { entry?: string } | null
-  if (typeof state?.entry !== 'string') {
+  const state = window.history.state as { entry?: string; calcalcUserId?: string } | null
+  const owner = localAccountId()
+  if (!owner || state?.calcalcUserId !== owner || typeof state.entry !== 'string') {
     return null
   }
   try {
@@ -157,6 +158,7 @@ async function load(): Promise<void> {
     return
   }
   loadError.value = null
+  const owner = localAccountId()
   try {
     let found = readHistoryEntry()
     if (!found) {
@@ -166,7 +168,7 @@ async function load(): Promise<void> {
         found = (await getDay(day)).entries.find((e) => e.id === route.params.id) ?? null
       }
     }
-    if (retired.value) {
+    if (retired.value || !owner || owner !== localAccountId()) {
       return
     }
     if (!found) {
@@ -176,7 +178,7 @@ async function load(): Promise<void> {
     entry.value = found
     if (found.foodId === null) {
       // A quick entry has no food; it is edited on its own form.
-      void router.replace({ name: 'quick', params: { id: found.id }, query: { date: found.date }, state: { entry: JSON.stringify(found) } })
+      void router.replace({ name: 'quick', params: { id: found.id }, query: { date: found.date }, state: { calcalcUserId: owner, entry: JSON.stringify(found) } })
       return
     }
     date.value = found.date

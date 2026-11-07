@@ -9,6 +9,8 @@ public class SyncOp
 {
     public Guid OpId { get; set; }
 
+    public Guid UserId { get; set; } = AppUser.LegacyOwnerId;
+
     /// <summary>UTC.</summary>
     public DateTime ArrivedAt { get; set; }
 

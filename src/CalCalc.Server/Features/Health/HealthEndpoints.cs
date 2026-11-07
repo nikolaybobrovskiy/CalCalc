@@ -1,4 +1,5 @@
 using CalCalc.Server.Data;
+using CalCalc.Server.Features.Auth;
 using CalCalc.Server.Features.Mcp;
 using CalCalc.Server.Features.OpenFoodFacts;
 using CalCalc.Server.Features.Recognition;
@@ -8,10 +9,9 @@ using Microsoft.EntityFrameworkCore;
 namespace CalCalc.Server.Features.Health;
 
 /// <summary>
-/// <c>RecognitionEnabled</c>: the Hermes settings are complete, so the client shows the camera button.
+/// <c>RecognitionEnabled</c>: Hermes is configured and this account may use it, so the client shows the camera button.
 /// <c>OpenFoodFactsEnabled</c>: the Open Food Facts lookup by barcode is on.
-/// <c>VoiceEntryEnabled</c>: the Hermes settings and <c>Mcp:Token</c> are set, so voice entry can
-/// work (design item 77).
+/// <c>VoiceEntryEnabled</c>: this account may use the configured Hermes and MCP integration.
 /// </summary>
 public sealed record HealthView(string Status, int ApiVersion, string Database, bool RecognitionEnabled, bool OpenFoodFactsEnabled, bool VoiceEntryEnabled);
 
@@ -28,8 +28,11 @@ public static partial class HealthEndpoints
         app.MapGet("/api/health", async (HttpContext context, HermesOptions hermes, OpenFoodFactsOptions openFoodFacts, McpOptions mcp) =>
         {
             var database = await CheckDatabaseAsync(context.RequestServices, context.RequestAborted);
-            return TypedResults.Ok(new HealthView("ok", ApiVersion.Current, database, hermes.Enabled, openFoodFacts.IsOn,
-                hermes.Enabled && mcp.Enabled));
+            var db = context.RequestServices.GetRequiredService<CalCalcDbContext>();
+            var user = context.User.Identity?.IsAuthenticated == true ? await AuthEndpoints.UserAsync(context, db) : null;
+            var mayRecognize = user is { IsEnabled: true, PasswordHash: not null };
+            return TypedResults.Ok(new HealthView("ok", ApiVersion.Current, database, mayRecognize && hermes.Enabled, openFoodFacts.IsOn,
+                mayRecognize && hermes.Enabled && mcp.Enabled));
         });
 
         return app;

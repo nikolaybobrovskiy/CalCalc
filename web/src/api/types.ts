@@ -56,6 +56,7 @@ export interface FoodInput {
   fat: number | null
   carbs: number | null
   standardPortionGrams: number | null
+  /** The signed-in user's own favourite flag (see `SetFavorite`); the shared food keeps no flag. */
   isFavorite: boolean
   source: FoodSource | null
   portions: PortionDto[]
@@ -346,7 +347,7 @@ export interface SyncPullView {
   entriesOutsideWindow: string[]
 }
 
-export type SyncOpType = 'UpsertManufacturer' | 'UpsertFood' | 'UpsertEntry' | 'DeleteEntry'
+export type SyncOpType = 'UpsertManufacturer' | 'UpsertFood' | 'UpsertEntry' | 'DeleteEntry' | 'SetFavorite'
 
 export interface ManufacturerState {
   uid: string
@@ -365,7 +366,6 @@ export interface FoodState {
   fat: number
   carbs: number
   standardPortionGrams: number | null
-  isFavorite: boolean
   isArchived: boolean
   source: FoodSource
   portions: PortionSync[]
@@ -402,6 +402,14 @@ export interface PushOp {
   food: FoodState | null
   entry: EntryState | null
   entryId: string | null
+  /** For `SetFavorite`: the signed-in user's own flag of a shared food. Missing in ops stored by an older app version. */
+  favorite?: FavoriteState | null
+}
+
+/** A favourite change: the user's own flag for the food with this uid; the food itself is not touched. */
+export interface FavoriteState {
+  foodUid: string
+  isFavorite: boolean
 }
 
 export type PushStatus = 'Applied' | 'Superseded' | 'Deleted' | 'Rejected' | 'Merged'

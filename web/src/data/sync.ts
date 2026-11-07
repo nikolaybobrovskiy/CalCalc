@@ -28,6 +28,8 @@ import type {
 import { notifyDataChanged, onLocalWrite } from './changes'
 import {
   entryKey,
+  favoriteKey,
+  localAccountId,
   foodKey,
   manufacturerKey,
   readTx,
@@ -162,7 +164,7 @@ function toRejected(record: OutboxRecord): RejectedChange {
 
 function storeOf(itemKey: ItemKey): 'entries' | 'foods' | 'manufacturers' {
   if (itemKey.startsWith('entry:')) return 'entries'
-  if (itemKey.startsWith('food:')) return 'foods'
+  if (itemKey.startsWith('food:') || itemKey.startsWith('favorite:')) return 'foods'
   return 'manufacturers'
 }
 
@@ -174,15 +176,35 @@ function idOf(itemKey: ItemKey): string {
  * Puts a server copy (or its absence) in place of the device's copy of an item. An absent copy
  * drops the item; an entry that left the window loads from the server with its day.
  */
-async function restore(tx: WriteTx, itemKey: ItemKey, row: ShadowRecord['row']): Promise<void> {
+async function restore(tx: WriteTx, itemKey: ItemKey, row: ShadowRecord['row'], pulled = false): Promise<void> {
   const store = storeOf(itemKey)
+  if (itemKey.startsWith('favorite:')) {
+    // Only the user's own flag goes back to the server's; the shared food keeps its device copy.
+    const local = await tx.objectStore('foods').get(idOf(itemKey))
+    if (local && row) await tx.objectStore('foods').put({ ...local, isFavorite: (row as LocalFood).isFavorite })
+    // A server that no longer has the food (it starts over) leaves it only for its own waiting changes.
+    else if (local && pulled && !(await foodNeededByWaitingChanges(tx, local.uid))) {
+      await tx.objectStore('foods').delete(local.uid)
+    }
+    return
+  }
   if (row) {
     if (store === 'entries') await tx.objectStore('entries').put(row as LocalEntry)
-    else if (store === 'foods') await tx.objectStore('foods').put(row as LocalFood)
+    else if (store === 'foods') {
+      // The user's flag waiting to be sent stays on the device, whatever the food row brings.
+      const flagWaits = (await tx.objectStore('outbox').index('itemKey').count(favoriteKey((row as LocalFood).uid))) > 0
+      const local = flagWaits ? await tx.objectStore('foods').get((row as LocalFood).uid) : undefined
+      await tx.objectStore('foods').put(local ? { ...(row as LocalFood), isFavorite: local.isFavorite } : (row as LocalFood))
+    }
     else await tx.objectStore('manufacturers').put(row as LocalManufacturer)
   } else {
     await tx.objectStore(store).delete(idOf(itemKey))
   }
+}
+
+/** True when a change of the food, or an entry that logs it, still waits (also a rejected one: it can be fixed and sent again). */
+async function foodNeededByWaitingChanges(tx: WriteTx, uid: string): Promise<boolean> {
+  return (await tx.objectStore('outbox').getAll()).some((r) => r.itemKey === foodKey(uid) || r.op.entry?.foodUid === uid)
 }
 
 async function itemsWithChanges(tx: WriteTx): Promise<Set<ItemKey>> {
@@ -211,7 +233,6 @@ function sameFood(sent: FoodState, row: FoodSync): boolean {
     && row.fat === sent.fat
     && row.carbs === sent.carbs
     && same(row.standardPortionGrams, sent.standardPortionGrams)
-    && row.isFavorite === sent.isFavorite
     && row.isArchived === sent.isArchived
     && row.source === sent.source
     && same(row.barcode ?? null, sent.barcode ?? null)
@@ -263,9 +284,11 @@ class Watch {
       ? sameManufacturer(op.manufacturer, row as ManufacturerSync)
       : op.food
         ? sameFood(op.food, row as FoodSync)
-        : op.entry
-          ? sameEntry(op.entry, row as EntrySync)
-          : true
+        : op.favorite
+          ? (row as FoodSync).isFavorite === op.favorite.isFavorite
+          : op.entry
+            ? sameEntry(op.entry, row as EntrySync)
+            : true
     if (!kept) {
       this.report(key, 'replaced')
     }
@@ -314,10 +337,16 @@ async function applyPage(
         const keys = await tx.objectStore(store).getAllKeys()
         for (const key of keys) {
           const itemKey = store === 'entries' ? entryKey(key) : store === 'foods' ? foodKey(key) : manufacturerKey(key)
+          // A food that waits only for the user's flag stays too: the flag is sent for it.
+          const flagKey = store === 'foods' ? favoriteKey(key) : null
+          if (flagKey && waiting.has(flagKey)) {
+            await tx.objectStore('shadows').put({ itemKey: flagKey, row: null, pulled: true })
+            overlap ||= sending.has(flagKey)
+          }
           if (waiting.has(itemKey)) {
             await tx.objectStore('shadows').put({ itemKey, row: null, pulled: true })
             overlap ||= sending.has(itemKey)
-          } else {
+          } else if (!(flagKey && waiting.has(flagKey))) {
             await tx.objectStore(store).delete(key)
           }
         }
@@ -344,10 +373,17 @@ async function applyPage(
     for (const f of view.foods) {
       const row: LocalFood = { ...f, searchName: normalizeSearch(f.name) }
       const key = foodKey(f.uid)
+      const flag = favoriteKey(f.uid)
+      // The user's flag waits apart from the food: the server's flag is kept as its shadow, and
+      // the device flag stays whatever the food row brings.
+      const flagWaits = waiting.has(flag)
+      if (flagWaits) await shadows.put({ itemKey: flag, row, pulled: true })
+      else watch?.seen(flag, f)
       if (waiting.has(key)) await shadows.put({ itemKey: key, row, pulled: true })
       else {
         watch?.seen(key, f)
-        await tx.objectStore('foods').put(row)
+        const local = flagWaits ? await tx.objectStore('foods').get(f.uid) : undefined
+        await tx.objectStore('foods').put(local ? { ...row, isFavorite: local.isFavorite } : row)
       }
     }
     const entries = tx.objectStore('entries')
@@ -525,7 +561,7 @@ async function settle(records: OutboxRecord[], results: PushResult[]): Promise<S
       if (final.status === 'Superseded') {
         // A copy from a pull wins even when it is null: the item left the window on the server.
         if (shadow && (shadow.pulled || shadow.row)) {
-          await restore(tx, itemKey, shadow.row)
+          await restore(tx, itemKey, shadow.row, shadow.pulled)
         }
         overwritten.push({ kind: 'replaced', name: final.change.name })
       }
@@ -572,6 +608,11 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
   let retryHandle: unknown = null
   let intervalHandle: unknown = null
   let started = false
+  let stopped = false
+  let owner: string | null = null
+  function assertActive(): void {
+    if (stopped || owner !== localAccountId()) throw new ApiError('session', 'Sync session ended.')
+  }
   let stopWrites: (() => void) | null = null
 
   /** Counts the reads of the outbox, so an older read that ends late doesn't overwrite a newer one. */
@@ -627,7 +668,9 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
     let overlapFrom: number | null = null
     let first = true
     for (;;) {
+      assertActive()
       const page = await transport.pull(since, from, PULL_LIMIT)
+      assertActive()
       const reset = first && page.reset
       const pageStart = reset ? 0 : startSince
       if (await applyPage(page, from, reset, pageStart, watch)) {
@@ -670,7 +713,9 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
         .filter((r) => r.status === 'pending')
         .slice(0, PUSH_LIMIT)
       if (records.length === 0) break
+      assertActive()
       const view = await transport.push(records.map((r) => r.op))
+      assertActive()
       if (!view || !Array.isArray(view.results) || view.results.length !== records.length) {
         throw new ApiError('server', 'The server answered the push with an unexpected body.')
       }
@@ -697,7 +742,8 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
   }
 
   async function runOnce(): Promise<void> {
-    if (blocked) return
+    if (blocked || stopped) return
+    owner ??= localAccountId()
     state.running = true
     try {
       await pullAll(false)
@@ -715,7 +761,10 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
         retryHandle = null
       }
     } catch (error) {
-      if (error instanceof ApiError && error.kind === 'reload') {
+      if (stopped || (error instanceof ApiError && error.kind === 'session')) {
+        blocked = true
+        state.lastError = 'Session ended. Sign in again.'
+      } else if (error instanceof ApiError && error.kind === 'reload') {
         blocked = true
         state.lastError = VERSION_MISMATCH_MESSAGE
       } else {
@@ -723,12 +772,13 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
         scheduleRetry()
       }
     } finally {
-      await refresh().catch(() => undefined)
+      if (!stopped && owner === localAccountId()) await refresh().catch(() => undefined)
       state.running = false
     }
   }
 
   function syncNow(): Promise<void> {
+    if (stopped || blocked) return Promise.resolve()
     if (running) {
       again = true
       return running
@@ -764,6 +814,7 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
 
   function start(): void {
     if (started) return
+    stopped = false
     started = true
     state.online = isOnline()
     window.addEventListener('online', onOnline)
@@ -781,6 +832,8 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
   }
 
   function stop(): void {
+    stopped = true
+    again = false
     if (started) {
       window.removeEventListener('online', onOnline)
       window.removeEventListener('offline', onOffline)
@@ -806,7 +859,7 @@ export function createSyncEngine(options: SyncOptions = {}): SyncEngine {
       if ((await outbox.index('itemKey').count(record.itemKey)) > 0) return
       const shadow = await tx.objectStore('shadows').get(record.itemKey)
       if (shadow) {
-        await restore(tx, record.itemKey, shadow.row)
+        await restore(tx, record.itemKey, shadow.row, shadow.pulled)
         await tx.objectStore('shadows').delete(record.itemKey)
       }
     })

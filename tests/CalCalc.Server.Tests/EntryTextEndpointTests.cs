@@ -341,6 +341,45 @@ public sealed class EntryTextEndpointTests : IClassFixture<EntryTextAppFactory>,
     }
 
     [Fact]
+    public async Task SharedHermesReceivesOnlyTheCallingUsersVoiceHistory()
+    {
+        var ownerFood = await Api.CreateFoodAsync(_client, "owner-private-" + Api.Token());
+        var memberFood = await Api.CreateFoodAsync(_client, "member-own-" + Api.Token());
+        await Api.LogGramsAsync(_client, ownerFood.Id(), 111, "2026-11-03");
+        var secret = "private-note-" + Api.Token();
+        using var quick = await _client.PostAsJsonAsync("/api/entries", new { id = Guid.NewGuid(), date = "2026-11-03", quick = new { kcal = 333, note = secret } });
+        Assert.Equal(HttpStatusCode.Created, quick.StatusCode);
+        var username = Api.Token();
+        using var create = await _client.PostAsJsonAsync("/api/admin/users", new { username, password = "member-password-123!", isAdmin = false });
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        using var member = await _factory.LoginAsync(username, "member-password-123!");
+        await Api.LogGramsAsync(member, memberFood.Id(), 222, "2026-11-03");
+        _factory.Hermes.EnqueueAnswer(Answer(Item(null, "same as yesterday", null, null)));
+        using var response = await _client.PostAsJsonAsync(Path, new { text = "same as yesterday", date = "2026-11-04" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var sent = JsonDocument.Parse(Assert.Single(_factory.Hermes.Requests).Body);
+        var messages = sent.RootElement.GetProperty("messages");
+        var system = messages[0].GetProperty("content").GetString()!;
+        Assert.Contains("NEVER call recent_entries", system, StringComparison.Ordinal);
+        var user = messages[1].GetProperty("content").GetString()!;
+        using var data = JsonDocument.Parse(user[user.IndexOf('{', StringComparison.Ordinal)..]);
+        var history = data.RootElement.GetProperty("recentEntries");
+        Assert.Contains(ownerFood.GetProperty("name").GetString()!, history.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(memberFood.GetProperty("name").GetString()!, user, StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, user, StringComparison.Ordinal);
+
+        _factory.Hermes.Reset();
+        _factory.Hermes.EnqueueAnswer(Answer(Item(null, "same as yesterday", null, null)));
+        using var memberResponse = await member.PostAsJsonAsync(Path, new { text = "same as yesterday", date = "2026-11-04" });
+        Assert.Equal(HttpStatusCode.OK, memberResponse.StatusCode);
+        using var memberSent = JsonDocument.Parse(Assert.Single(_factory.Hermes.Requests).Body);
+        var memberUser = memberSent.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
+        Assert.Contains(memberFood.GetProperty("name").GetString()!, memberUser, StringComparison.Ordinal);
+        Assert.DoesNotContain(ownerFood.GetProperty("name").GetString()!, memberUser, StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, memberUser, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task OffWithoutMcpToken()
     {
         using var client = _withoutMcp.CreateClient();

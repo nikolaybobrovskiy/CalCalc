@@ -1,4 +1,5 @@
 using CalCalc.Server.Data;
+using CalCalc.Server.Features.Auth;
 using CalCalc.Server.Features.Days;
 using CalCalc.Server.Features.Entries;
 using CalCalc.Server.Features.Foods;
@@ -80,6 +81,8 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new StrictEnumConverterFactory()));
 
 builder.Services.AddScoped<FoodSearch>();
+builder.Services.AddCalCalcAuth();
+builder.Services.AddHttpContextAccessor();
 
 // Label recognition through Hermes. Off unless all four Hermes settings are set; a partly
 // filled section only logs a warning at startup. The client has no timeout of its own:
@@ -113,15 +116,26 @@ builder.Services.AddMcpServer()
 
 var app = builder.Build();
 
+app.UseForwardedHeaders(new Microsoft.AspNetCore.Builder.ForwardedHeadersOptions
+{
+    // Keep the framework's trusted loopback proxies/networks. Never clear those lists
+    // or accept forwarded Host: origin checks use the actual, proxy-preserved Host.
+    ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto,
+    ForwardLimit = 1,
+});
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 
 app.UseMiddleware<ApiVersionMiddleware>();
+app.UseAuthentication();
+app.UseMiddleware<ApiSecurityMiddleware>();
 app.UseMiddleware<McpTokenMiddleware>();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
+app.MapAuthEndpoints();
+app.MapAdminEndpoints();
 app.MapHealthEndpoints();
 app.MapFoodEndpoints();
 app.MapManufacturerEndpoints();

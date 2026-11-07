@@ -43,11 +43,15 @@ export function syncStatus(state: SyncState): SyncStatusView {
 
 /** The marks of one kind of item (`entry` or `food`), keyed by the item's id, for the lists. */
 export function marksOf(state: SyncState, kind: 'entry' | 'food'): Record<string, SyncMark> {
-  const prefix = `${kind}:`
+  // The user's own favourite flag of a food (`favorite:<uid>`) marks the food in its lists too.
+  const prefixes = kind === 'food' ? ['food:', 'favorite:'] : [`${kind}:`]
   const result: Record<string, SyncMark> = {}
   for (const [key, mark] of Object.entries(state.marks)) {
-    if (key.startsWith(prefix)) {
-      result[key.slice(prefix.length)] = mark
+    const prefix = prefixes.find((p) => key.startsWith(p))
+    if (prefix) {
+      const id = key.slice(prefix.length)
+      // A rejected change shows over a waiting one.
+      if (result[id] !== 'rejected') result[id] = mark
     }
   }
   return result
@@ -65,7 +69,7 @@ function idOf(change: RejectedChange): string {
 
 /** The editor where a rejected change is fixed, or null where there is none (a manufacturer, a delete). */
 export function fixRoute(change: RejectedChange): RouteLocationRaw | null {
-  if (change.type === 'UpsertFood') {
+  if (change.type === 'UpsertFood' || change.type === 'SetFavorite') {
     return { name: 'food', params: { id: idOf(change) } }
   }
   if (change.type === 'UpsertEntry' && change.date != null) {
@@ -83,7 +87,7 @@ export function formErrorsOf(change: RejectedChange | null | undefined): Record<
   const result: Record<string, string[]> = {}
   for (const [key, messages] of Object.entries(change?.errors ?? {})) {
     const field = key
-      .replace(/^(food|entry|manufacturer)\./, '')
+      .replace(/^(food|entry|manufacturer|favorite)\./, '')
       .replace(/^manufacturerUid$/, 'manufacturerId')
       .replace(/^foodUid$/, 'foodId')
       .replace(/\.uid$/, '.id')

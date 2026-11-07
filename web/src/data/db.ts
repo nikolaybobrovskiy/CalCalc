@@ -29,7 +29,7 @@ export interface LocalEntry extends EntrySync {
   deletedAt?: string | null
 }
 
-/** `entry:<id>`, `food:<uid>` or `manufacturer:<uid>`: the item an operation changes. */
+/** `entry:<id>`, `food:<uid>`, `favorite:<food uid>` or `manufacturer:<uid>`: the item an operation changes. */
 export type ItemKey = string
 
 export interface OutboxRecord {
@@ -105,10 +105,52 @@ export interface CalCalcDb extends DBSchema {
 export const ALL_STORES = ['manufacturers', 'foods', 'entries', 'outbox', 'shadows', 'meta'] as const
 
 let opening: Promise<IDBPDatabase<CalCalcDb>> | null = null
+let account: { id: string; isLegacyOwner: boolean } | null = null
+
+/** Call only after the session gate; changing accounts requires unmounting and draining sync. */
+export async function selectLocalAccount(user: { id: string; isLegacyOwner: boolean }): Promise<void> {
+  await closeLocalDb()
+  account = user
+  if (user.isLegacyOwner) {
+    const target = await getLocalDb()
+    if (await target.get('meta', 'legacyImported')) return
+    const legacy = await openDB<CalCalcDb>(DB_NAME)
+    try {
+      if (!ALL_STORES.every((name) => legacy.objectStoreNames.contains(name))) return
+      const source = legacy.transaction([...ALL_STORES], 'readonly')
+      const snapshots = await Promise.all(ALL_STORES.map(async (name) => ({
+        name, keys: await source.objectStore(name).getAllKeys(), rows: await source.objectStore(name).getAll(),
+      })))
+      await source.done
+      // Copy and marker commit together; retry after interruption is safe. Never delete the backup.
+      const copy = target.transaction([...ALL_STORES], 'readwrite')
+      // Another tab may have imported and synced while this tab read the legacy snapshot.
+      // Recheck under the same write lock as the copy, across all database connections.
+      if (await copy.objectStore('meta').get('legacyImported')) {
+        await copy.done
+        return
+      }
+      for (const { name, keys, rows } of snapshots) {
+        const store = copy.objectStore(name)
+        for (let i = 0; i < rows.length; i++) {
+          if (store.keyPath == null) await store.put(rows[i] as never, keys[i] as never)
+          else await store.put(rows[i] as never)
+        }
+      }
+      await copy.objectStore('meta').put({ cursor: 0, entriesFrom: null }, 'legacyImported')
+      await copy.done
+    } finally { legacy.close() }
+  }
+}
+
+export function localAccountId(): string | null { return account?.id ?? null }
+
+export function lockLocalAccount(): void { account = null }
 
 /** The open database; opened on first use. */
 export function getLocalDb(): Promise<IDBPDatabase<CalCalcDb>> {
-  opening ??= openDB<CalCalcDb>(DB_NAME, DB_VERSION, {
+  if (!account) return Promise.reject(new Error('Sign in before opening local data.'))
+  opening ??= openDB<CalCalcDb>(`${DB_NAME}.user.${account.id}`, DB_VERSION, {
     upgrade(db, oldVersion, _newVersion, tx) {
       if (oldVersion < 1) {
         const manufacturers = db.createObjectStore('manufacturers', { keyPath: 'uid' })
@@ -154,6 +196,8 @@ export async function closeLocalDb(): Promise<void> {
 
 export const entryKey = (id: string): ItemKey => `entry:${id}`
 export const foodKey = (uid: string): ItemKey => `food:${uid}`
+/** The signed-in user's own favourite flag of a shared food: its changes queue apart from the food's. */
+export const favoriteKey = (uid: string): ItemKey => `favorite:${uid}`
 export const manufacturerKey = (uid: string): ItemKey => `manufacturer:${uid}`
 
 export type StoreName = (typeof ALL_STORES)[number]

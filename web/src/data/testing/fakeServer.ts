@@ -63,6 +63,8 @@ export class FakeServer {
   readonly tombstones = new Map<string, Tombstone>()
   private readonly results = new Map<string, PushResult>()
   private readonly merged = new Map<string, string>()
+  /** The edit time and arrival of the stored favourite change per food (the one user this fake serves). */
+  private readonly favoriteStamps = new Map<string, { editedAt: string; arrivedAt: number }>()
 
   readonly transport: SyncTransport = {
     pull: async (since, entriesFrom, limit) => {
@@ -179,6 +181,17 @@ export class FakeServer {
       editedAt,
     }
     this.foods.set(row.uid, { row, seq: this.next(), editedAt, arrivedAt: ++this.arrival })
+  }
+
+  /** Another device of the same user sets the favourite flag of a food with the given edit time. */
+  setFavoriteElsewhere(uid: string, isFavorite: boolean, editedAt = this.serverTime()): void {
+    const food = this.foods.get(uid)
+    if (!food) {
+      throw new Error(`No food ${uid}`)
+    }
+    food.row = { ...food.row, isFavorite }
+    food.seq = this.next()
+    this.favoriteStamps.set(uid, { editedAt, arrivedAt: ++this.arrival })
   }
 
   addEntry(entry: Partial<EntrySync> & Pick<EntrySync, 'id' | 'date'>, editedAt = this.serverTime()): void {
@@ -334,11 +347,29 @@ export class FakeServer {
         const row: FoodSync = {
           ...state,
           manufacturerUid,
+          // The favourite flag and the counters are the user's own: a food edit does not carry them.
+          isFavorite: existing?.row.isFavorite ?? false,
           useCount: existing?.row.useCount ?? 0,
           lastUsedAt: existing?.row.lastUsedAt ?? null,
           editedAt: op.editedAt,
         }
         this.foods.set(state.uid, { row, seq: this.next(), editedAt: op.editedAt, arrivedAt })
+        return done('Applied')
+      }
+      case 'SetFavorite': {
+        const state = op.favorite!
+        const food = this.foods.get(state.foodUid)
+        if (!food) {
+          return { opId: op.opId, status: 'Rejected', errors: { 'favorite.foodUid': ['The food does not exist.'] }, mergedInto: null }
+        }
+        const stamp = this.favoriteStamps.get(state.foodUid)
+        if (stamp && this.wins(stamp, op.editedAt, arrivedAt)) {
+          return done('Superseded')
+        }
+        // Only the user's flag changes; the food's own edit time stays, so catalogue changes are not affected.
+        food.row = { ...food.row, isFavorite: state.isFavorite }
+        food.seq = this.next()
+        this.favoriteStamps.set(state.foodUid, { editedAt: op.editedAt, arrivedAt })
         return done('Applied')
       }
       case 'UpsertEntry': {

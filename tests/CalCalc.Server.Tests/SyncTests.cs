@@ -227,7 +227,7 @@ public sealed class SyncTests(TestAppFactory factory) : IClassFixture<TestAppFac
 
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CalCalcDbContext>();
-        Assert.Equal(1, (await db.Foods.AsNoTracking().SingleAsync(f => f.Uid == foodUid)).UseCount);
+        Assert.Equal(1, (await db.FoodUserStates.AsNoTracking().SingleAsync(s => s.Food!.Uid == foodUid)).UseCount);
         Assert.Equal(1, await db.Entries.CountAsync(e => e.Id == entryId));
     }
 

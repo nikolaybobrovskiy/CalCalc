@@ -6,7 +6,7 @@ import { openDB } from 'idb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/client'
 import type { FoodInput } from '@/api/types'
-import { closeLocalDb, DB_NAME, DB_VERSION, getLocalDb } from './db'
+import { closeLocalDb, DB_NAME, DB_VERSION, getLocalDb, localAccountId } from './db'
 import {
   archiveFood,
   configureRepo,
@@ -419,7 +419,7 @@ describe('local repository', () => {
       await closeLocalDb()
       vi.stubGlobal('indexedDB', new IDBFactory())
       // A device copy as version 1 of the app left it: no barcode index, foods without the field.
-      const v1 = await openDB(DB_NAME, 1, {
+      const v1 = await openDB(`${DB_NAME}.user.${localAccountId()}`, 1, {
         upgrade(db) {
           db.createObjectStore('manufacturers', { keyPath: 'uid' }).createIndex('searchName', 'searchName')
           db.createObjectStore('foods', { keyPath: 'uid' }).createIndex('manufacturerUid', 'manufacturerUid')

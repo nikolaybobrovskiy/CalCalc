@@ -34,7 +34,10 @@ public static class EntryEndpoints
             return readError;
         }
 
-        if (input!.Id is { } existingId && existingId != Guid.Empty
+        if (input!.Id is { } requestedId && await db.IsForeignEntryAsync(requestedId, cancellationToken))
+            return ApiErrors.Conflict("Entry id is unavailable.");
+
+        if (input.Id is { } existingId && existingId != Guid.Empty
             && await LoadViewAsync(db, existingId, cancellationToken) is { } existing)
         {
             return TypedResults.Ok(existing);
@@ -113,8 +116,6 @@ public static class EntryEndpoints
         entry.LoggedAt = DateTime.UtcNow;
         if (isNewFood)
         {
-            food.UseCount = 1;
-            food.LastUsedAt = entry.LoggedAt;
             entry.Food = food;
         }
         else
@@ -129,18 +130,12 @@ public static class EntryEndpoints
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
-                if (!isNewFood)
+                // The use counts for the logging user only. Counted in SQL, so parallel entries for
+                // the same food each count.
+                await FoodStates.RecordUseAsync(db, entry.FoodId!.Value, entry.LoggedAt, cancellationToken);
+                if (isNewFood && input.NewFood!.IsFavorite)
                 {
-                    // Incremented in SQL, so parallel entries for the same food each count.
-                    await db.Foods
-                        .Where(f => f.Id == entry.FoodId)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(f => f.UseCount, f => f.UseCount + 1)
-                                // Never moves back when a request that started earlier commits later.
-                                .SetProperty(
-                                    f => f.LastUsedAt,
-                                    f => f.LastUsedAt == null || f.LastUsedAt < entry.LoggedAt ? entry.LoggedAt : f.LastUsedAt),
-                            cancellationToken);
+                    await FoodStates.SetFavoriteNowAsync(db, entry.FoodId.Value, true, cancellationToken);
                 }
 
                 await transaction.CommitAsync(cancellationToken);
@@ -172,7 +167,7 @@ public static class EntryEndpoints
                         return EntryDeleted(entry.Id);
                     }
 
-                    throw;
+                    return ApiErrors.Conflict("Entry id is unavailable.");
                 }
 
                 return TypedResults.Ok(winner);
@@ -220,7 +215,7 @@ public static class EntryEndpoints
                     return EntryDeleted(entry.Id);
                 }
 
-                throw;
+                return ApiErrors.Conflict("Entry id is unavailable.");
             }
 
             return TypedResults.Ok(winner);
@@ -340,7 +335,7 @@ public static class EntryEndpoints
 
     /// <summary>True when the id belongs to a deleted entry (a tombstone).</summary>
     private static Task<bool> IsDeletedAsync(CalCalcDbContext db, Guid id, CancellationToken cancellationToken) =>
-        db.Entries.IgnoreQueryFilters().AnyAsync(e => e.Id == id && e.DeletedAt != null, cancellationToken);
+        db.Entries.IgnoreQueryFilters(["Deleted"]).AnyAsync(e => e.Id == id && e.DeletedAt != null, cancellationToken);
 
     /// <summary>
     /// The answer for an entry id that is stored by now: <c>200</c> with the entry, or the deleted

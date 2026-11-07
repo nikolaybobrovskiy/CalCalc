@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, type Ref } from 
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ApiError, entryText, getHealth } from '@/api/client'
 import { appSync } from '@/data/appSync'
+import { localAccountId } from '@/data/db'
 import {
   speechErrorMessage, speechRecognizer, SPEECH_LANG, SPEECH_NOT_STARTED, SPEECH_START_TIMEOUT_MS, SPEECH_STOP_TIMEOUT_MS,
   transcriptOf, type SpeechRecognizer,
@@ -218,8 +219,9 @@ export function useVoiceEntry(date: Ref<string>) {
   /** Pushes pending changes, then sends the text; on an answer the add screen opens with it. */
   async function send(): Promise<void> {
     const current = state.value
+    const owner = localAccountId()
     const text = current && (current.kind === 'review' || current.kind === 'error') ? current.text.trim() : ''
-    if (!text || gone) {
+    if (!text || gone || !owner) {
       return
     }
     const mine = ++run
@@ -228,7 +230,7 @@ export function useVoiceEntry(date: Ref<string>) {
     state.value = { kind: 'sending', text, syncFailed: false }
     // Foods created on this device must reach the server before Hermes searches there.
     await appSync.syncNow().catch(() => undefined)
-    if (mine !== run) {
+    if (mine !== run || owner !== localAccountId()) {
       return
     }
     if (appSync.state.lastError !== null) {
@@ -236,12 +238,12 @@ export function useVoiceEntry(date: Ref<string>) {
     }
     try {
       const view = await entryText({ text, date: date.value }, controller.signal)
-      if (mine !== run || controller.signal.aborted) {
+      if (mine !== run || controller.signal.aborted || owner !== localAccountId()) {
         return
       }
       request = null
       state.value = null
-      await router.push({ name: 'add', query: { date: date.value }, state: { voice: JSON.stringify(view) } })
+      await router.push({ name: 'add', query: { date: date.value }, state: { calcalcUserId: owner, voice: JSON.stringify(view) } })
     } catch (e) {
       if (mine !== run || controller.signal.aborted) {
         return

@@ -26,7 +26,7 @@ public sealed record ManufacturerSync(Guid Uid, string Name, bool IsArchived, Da
 
 public sealed record PortionSync(Guid Uid, string Name, decimal Grams);
 
-/// <summary>A food with its portions and barcode. <c>UseCount</c> and <c>LastUsedAt</c> are kept by the server.</summary>
+/// <summary>A food with its portions and barcode. <c>IsFavorite</c>, <c>UseCount</c> and <c>LastUsedAt</c> are the caller's own and are kept by the server.</summary>
 public sealed record FoodSync(
     Guid Uid,
     string Name,
@@ -88,6 +88,9 @@ public enum SyncOpType
     UpsertFood,
     UpsertEntry,
     DeleteEntry,
+
+    /// <summary>The calling user's own favourite flag of a shared food; never changes the food itself.</summary>
+    SetFavorite,
 }
 
 public enum SyncOpStatus
@@ -119,7 +122,11 @@ public sealed record PushOp(
     ManufacturerState? Manufacturer,
     FoodState? Food,
     EntryState? Entry,
-    Guid? EntryId);
+    Guid? EntryId,
+    FavoriteState? Favorite = null);
+
+/// <summary>A favourite change: the signed-in user's own flag for the food with this uid.</summary>
+public sealed record FavoriteState(Guid? FoodUid, bool? IsFavorite);
 
 /// <summary>The whole state of a manufacturer after the change.</summary>
 public sealed record ManufacturerState(Guid? Uid, string? Name, bool IsArchived);
@@ -127,7 +134,7 @@ public sealed record ManufacturerState(Guid? Uid, string? Name, bool IsArchived)
 public sealed record PortionState(Guid? Uid, string? Name, decimal? Grams);
 
 /// <summary>
-/// The whole state of a food after the change, including favourite, archive, portions and barcode.
+/// The whole state of a food after the change, including archive, portions and barcode (the favourite flag is the caller's own and travels as <c>SetFavorite</c>; <c>IsFavorite</c> is read only from a food change that the app before per-user favourites left in its outbox).
 /// A missing <c>barcode</c> is read as null, which clears it.
 /// </summary>
 public sealed record FoodState(
@@ -140,11 +147,11 @@ public sealed record FoodState(
     decimal? Fat,
     decimal? Carbs,
     decimal? StandardPortionGrams,
-    bool IsFavorite,
     bool IsArchived,
     FoodSource? Source,
     IReadOnlyList<PortionState?>? Portions,
-    string? Barcode = null)
+    string? Barcode = null,
+    bool? IsFavorite = null)
 {
     /// <summary>The same values as a <see cref="FoodInput"/>, so the item 16a food rules apply unchanged.</summary>
     public FoodInput ToFoodInput() => new(
@@ -156,7 +163,7 @@ public sealed record FoodState(
         Fat,
         Carbs,
         StandardPortionGrams,
-        IsFavorite,
+        false,
         Source,
         Portions?.Select(p => p is null ? null! : new PortionDto(null, p.Name, p.Grams)).ToList(),
         Barcode);

@@ -6,7 +6,7 @@ import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
 import { ApiError } from '@/api/client'
 import { appSync } from '@/data/appSync'
-import { entryKey } from '@/data/db'
+import { entryKey, localAccountId } from '@/data/db'
 import { deleteEntry, getDay, updateEntry } from '@/data/repo'
 import { formErrorsOf, rejectionOf } from '@/data/syncStatus'
 import type { EntryView } from '@/api/types'
@@ -65,8 +65,9 @@ function fieldErrors(key: string): string[] {
 }
 
 function readHistoryEntry(): EntryView | null {
-  const state = window.history.state as { entry?: string } | null
-  if (typeof state?.entry !== 'string') {
+  const state = window.history.state as { entry?: string; calcalcUserId?: string } | null
+  const owner = localAccountId()
+  if (!owner || state?.calcalcUserId !== owner || typeof state.entry !== 'string') {
     return null
   }
   try {

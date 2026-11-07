@@ -20,6 +20,8 @@ public static class SyncTriggers
     public const string ManufacturersUpdate = "Manufacturers_ChangeSeq_Update";
     public const string EntriesInsert = "Entries_ChangeSeq_Insert";
     public const string EntriesUpdate = "Entries_ChangeSeq_Update";
+    public const string FoodStatesInsert = "FoodUserStates_ChangeSeq_Insert";
+    public const string FoodStatesUpdate = "FoodUserStates_ChangeSeq_Update";
     public const string PortionsInsert = "Portions_Food_Insert";
     public const string PortionsUpdate = "Portions_Food_Update";
     public const string PortionsDelete = "Portions_Food_Delete";

@@ -59,6 +59,12 @@ public static class FoodEndpoints
                 return raced;
             }
 
+            // The flag is the caller's own; it never touches the shared food row.
+            if (input.IsFavorite)
+            {
+                await FoodStates.SetFavoriteNowAsync(db, food.Id, true, context.RequestAborted);
+            }
+
             var created = await LoadAsync(db, food.Id, context.RequestAborted);
             return TypedResults.Created($"/api/foods/{food.Id}", FoodMapping.ToView(created!));
         });
@@ -94,15 +100,16 @@ public static class FoodEndpoints
                 return raced;
             }
 
+            await FoodStates.SetFavoriteNowAsync(db, id, input.IsFavorite, context.RequestAborted);
             var updated = await LoadAsync(db, id, context.RequestAborted);
             return TypedResults.Ok(FoodMapping.ToView(updated!));
         });
 
         group.MapPost("/{id:int}/favorite", (int id, CalCalcDbContext db, CancellationToken cancellationToken) =>
-            SetFlagAsync(db, id, f => f.IsFavorite = true, cancellationToken));
+            SetFavoriteAsync(db, id, true, cancellationToken));
 
         group.MapDelete("/{id:int}/favorite", (int id, CalCalcDbContext db, CancellationToken cancellationToken) =>
-            SetFlagAsync(db, id, f => f.IsFavorite = false, cancellationToken));
+            SetFavoriteAsync(db, id, false, cancellationToken));
 
         group.MapDelete("/{id:int}", (int id, CalCalcDbContext db, CancellationToken cancellationToken) =>
             SetFlagAsync(db, id, f => f.IsArchived = true, cancellationToken));
@@ -150,7 +157,6 @@ public static class FoodEndpoints
         food.Fat = input.Fat!.Value;
         food.Carbs = input.Carbs!.Value;
         food.StandardPortionGrams = input.StandardPortionGrams;
-        food.IsFavorite = input.IsFavorite;
         food.Source = input.Source!.Value;
         food.Barcode = input.NormalizedBarcode;
 
@@ -268,7 +274,20 @@ public static class FoodEndpoints
         db.Foods.AsNoTracking()
             .Include(f => f.Manufacturer)
             .Include(f => f.Portions)
+            .Include(f => f.UserStates)
             .SingleOrDefaultAsync(f => f.Id == id, cancellationToken);
+
+    /// <summary>Sets or clears the calling user's favourite flag of a food; other users keep theirs.</summary>
+    private static async Task<IResult> SetFavoriteAsync(CalCalcDbContext db, int id, bool favorite, CancellationToken cancellationToken)
+    {
+        if (!await db.Foods.AsNoTracking().AnyAsync(f => f.Id == id, cancellationToken))
+        {
+            return FoodNotFound(id);
+        }
+
+        await FoodStates.SetFavoriteNowAsync(db, id, favorite, cancellationToken);
+        return TypedResults.NoContent();
+    }
 
     private static async Task<IResult> SetFlagAsync(CalCalcDbContext db, int id, Action<Food> set, CancellationToken cancellationToken)
     {

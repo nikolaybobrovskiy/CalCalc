@@ -12,7 +12,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '@/api/client'
 import type { EntryTextItem, EntryTextView, FoodInput } from '@/api/types'
 import { SEARCH_DEBOUNCE_MS } from '@/composables/useFoodSearch'
-import { closeLocalDb } from '@/data/db'
+import { closeLocalDb, localAccountId, selectLocalAccount } from '@/data/db'
 import { archiveFood, configureRepo, createEntry, listOutbox } from '@/data/repo'
 import AddView from './AddView.vue'
 
@@ -52,7 +52,7 @@ function item(foodUid: string, change: Partial<EntryTextItem> = {}): EntryTextIt
   }
 }
 
-async function open(view: EntryTextView): Promise<void> {
+async function open(view: EntryTextView, owner: string | null = localAccountId(), expectVoice = true): Promise<void> {
   api.getHealth.mockResolvedValue({ status: 'ok', apiVersion: 4, database: 'ok', recognitionEnabled: true, voiceEntryEnabled: true })
   router = createRouter({
     history: createMemoryHistory(),
@@ -65,10 +65,10 @@ async function open(view: EntryTextView): Promise<void> {
   })
   await router.push({ name: 'add', query: { date: DATE } })
   // The app uses the browser history, where the day screen leaves the answer.
-  window.history.replaceState({ voice: JSON.stringify(view) }, '')
+  window.history.replaceState({ calcalcUserId: owner, voice: JSON.stringify(view) }, '')
   wrapper = mount(RouterView, { global: { plugins: [router] }, attachTo: document.body })
   // The foods are looked up in fake IndexedDB, which answers on later ticks.
-  await vi.waitFor(() => {
+  if (expectVoice) await vi.waitFor(() => {
     if (!wrapper.find('.amount-panel, [data-test="voice-list"]').exists()) {
       throw new Error('The voice answer is not open yet.')
     }
@@ -102,6 +102,16 @@ afterEach(async () => {
   await closeLocalDb()
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+describe('voice history ownership', () => {
+  it.each(['00000000-0000-4000-8000-000000000001', null])('ignores another account or legacy unscoped answer (%s)', async (owner) => {
+    await selectLocalAccount({ id: '00000000-0000-4000-8000-000000000002', isLegacyOwner: false })
+    await open({ correlationId: 'private', items: [], notFound: ['A private spoken meal'] }, owner, false)
+    expect(wrapper.find('[data-test="voice-list"], .amount-panel').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('A private spoken meal')
+    expect(await entriesForDay()).toEqual([])
+  })
 })
 
 describe('one matched item', () => {

@@ -7,7 +7,7 @@ namespace CalCalc.Server.Infrastructure;
 /// </summary>
 public static class ApiVersion
 {
-    public const int Current = 5;
+    public const int Current = 7;
 
     public const string HeaderName = "X-CalCalc-Api";
 }

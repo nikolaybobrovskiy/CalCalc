@@ -80,10 +80,31 @@ public static class SyncPull
             .Take(take + 1)
             .Include(f => f.Manufacturer)
             .Include(f => f.Portions)
+            .Include(f => f.UserStates)
             .AsSplitQuery()
             .ToListAsync(cancellationToken);
 
-        var entries = await db.Entries.IgnoreQueryFilters().AsNoTracking()
+        // A change of the caller's own favourite or usage of a food sends that food again, with the
+        // caller's state, though the shared food row did not change. Other users' changes are not
+        // visible here (query filter), so they never add rows to this user's pages.
+        var changedStates = await db.FoodUserStates.AsNoTracking()
+            .Where(s => s.ChangeSeq > after && s.ChangeSeq <= upTo)
+            .OrderBy(s => s.ChangeSeq)
+            .Take(take + 1)
+            .Select(s => new { s.ChangeSeq, s.FoodId })
+            .ToListAsync(cancellationToken);
+        var stateFoodIds = changedStates.Select(s => s.FoodId).Distinct().ToList();
+        var stateFoods = stateFoodIds.Count == 0
+            ? []
+            : (await db.Foods.AsNoTracking()
+                .Where(f => stateFoodIds.Contains(f.Id))
+                .Include(f => f.Manufacturer)
+                .Include(f => f.Portions)
+                .Include(f => f.UserStates)
+                .AsSplitQuery()
+                .ToListAsync(cancellationToken)).ToDictionary(f => f.Id);
+
+        var entries = await db.Entries.IgnoreQueryFilters(["Deleted"]).AsNoTracking()
             .Where(e => e.ChangeSeq > after && e.ChangeSeq <= upTo)
             .OrderBy(e => e.ChangeSeq)
             .Take(take + 1)
@@ -94,6 +115,7 @@ public static class SyncPull
         // take lowest numbers overall, and anything left over means there is another page.
         var merged = manufacturers.Select(m => (Seq: m.ChangeSeq, Row: (object)m))
             .Concat(foods.Select(f => (Seq: f.ChangeSeq, Row: (object)f)))
+            .Concat(changedStates.Select(s => (Seq: s.ChangeSeq, Row: (object)stateFoods[s.FoodId])))
             .Concat(entries.Select(e => (Seq: e.ChangeSeq, Row: (object)e)))
             .OrderBy(r => r.Seq)
             .ToList();
@@ -106,7 +128,7 @@ public static class SyncPull
             hasMore,
             reset,
             page.Select(r => r.Row).OfType<Manufacturer>().Select(ToSync).ToList(),
-            page.Select(r => r.Row).OfType<Food>().Select(ToSync).ToList(),
+            page.Select(r => r.Row).OfType<Food>().GroupBy(f => f.Uid).Select(g => ToSync(g.Last())).ToList(),
             page.Select(r => r.Row).OfType<Entry>().Where(e => e.DeletedAt is null && e.Date >= windowStart).Select(ToSync).ToList(),
             page.Select(r => r.Row).OfType<Entry>().Where(e => e.DeletedAt is not null)
                 .Select(e => new DeletedEntrySync(e.Id, Utc(e.DeletedAt!.Value))).ToList(),

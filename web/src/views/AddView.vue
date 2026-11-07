@@ -14,6 +14,7 @@ import RecognitionResult, { type RecognitionState } from '@/components/Recogniti
 import VoiceEntryList from '@/components/VoiceEntryList.vue'
 import { ApiError, getHealth, lookupOpenFoodFacts, recognize } from '@/api/client'
 import { appSync } from '@/data/appSync'
+import { localAccountId } from '@/data/db'
 import { createEntry, findFoodByBarcode, findManufacturerByName, setFavorite } from '@/data/repo'
 import { marksOf } from '@/data/syncStatus'
 import type { EntryTextView, FoodSearchItem, OpenFoodFactsLookup } from '@/api/types'
@@ -438,8 +439,10 @@ onBeforeUnmount(() => {
  * anything else opens the list. Nothing is saved until the user saves.
  */
 onMounted(async () => {
-  const state = window.history.state as { voice?: string } | null
-  if (!state?.voice) {
+  const state = window.history.state as { voice?: string; calcalcUserId?: string } | null
+  const owner = localAccountId()
+  // Older Back entries can survive logout and account changes; never infer their owner now.
+  if (!owner || state?.calcalcUserId !== owner || typeof state.voice !== 'string') {
     return
   }
   let view: EntryTextView
