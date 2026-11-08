@@ -1,0 +1,20 @@
+:root[data-theme='sunset-card'] {
+  color-scheme: dark;
+  --color-bg: #14101f;
+  --color-surface: #211a33;
+  --color-text: #f3eefc;
+  --color-muted: #a79cc4;
+  --color-border: #32294a;
+  --color-accent: #ff5ca8;
+  --color-accent-fg: #1a0a14;
+  --color-accent-soft: #3b1f3a;
+  --color-danger: #f2a49f;
+  --color-warning: #f0c060;
+  --color-star: #f2c14e;
+  --color-toast-bg: #f3eefc;
+  --color-toast-fg: #14101f;
+  --radius: 16px;
+  --totals-background: linear-gradient(135deg, var(--color-accent), #ff5ca8);
+  --totals-color: #ffffff;
+  --totals-muted: #ffffffcc;
+}

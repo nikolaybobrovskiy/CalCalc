@@ -1,0 +1,17 @@
+:root[data-theme='violet-oled'] {
+  color-scheme: dark;
+  --color-bg: #000000;
+  --color-surface: #16171c;
+  --color-text: #f2f2f5;
+  --color-muted: #8b8f9a;
+  --color-border: #26282f;
+  --color-accent: #8b6cff;
+  --color-accent-fg: #ffffff;
+  --color-accent-soft: #241e44;
+  --color-danger: #f2a49f;
+  --color-warning: #f0c060;
+  --color-star: #f2c14e;
+  --color-toast-bg: #f2f2f5;
+  --color-toast-fg: #000000;
+  --radius: 16px;
+}

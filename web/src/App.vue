@@ -6,6 +6,7 @@ import { announceSessionChange, session } from '@/session'
 import { useRegisterSW } from 'virtual:pwa-register/vue'
 import ScreenView from '@/components/ScreenView.vue'
 import SyncStatus from '@/components/SyncStatus.vue'
+import ThemePicker from '@/components/ThemePicker.vue'
 import { useToasts } from '@/composables/useToasts'
 import { hasUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { appSync } from '@/data/appSync'
@@ -38,15 +39,18 @@ const showUpdate = computed(() => needRefresh.value && !hasUnsavedChanges.value)
       <span>New version available</span>
       <button type="button" class="btn btn-small" @click="updateServiceWorker(true)">Reload</button>
     </div>
-    <p v-if="!session.state.ready" class="page" role="status">Verifying session…</p>
-    <LoginView v-else-if="!session.state.user" />
-    <template v-else>
-      <header class="app-bar">
+    <header class="app-bar">
+      <ThemePicker />
+      <template v-if="session.state.ready && session.state.user">
         <span>{{ session.state.user.username }}</span>
         <RouterLink v-if="session.canAdmin()" to="/admin" class="btn">Users</RouterLink>
         <button type="button" class="btn" @click="logout">Sign out</button>
         <SyncStatus v-if="!session.state.offline" :engine="appSync" />
-      </header>
+      </template>
+    </header>
+    <p v-if="!session.state.ready" class="page" role="status">Verifying session…</p>
+    <LoginView v-else-if="!session.state.user" />
+    <template v-else>
       <p v-if="session.state.offline" class="page" role="status">Offline account: {{ session.state.user.username }}. Administration is unavailable until verified online.</p>
       <ScreenView />
     </template>

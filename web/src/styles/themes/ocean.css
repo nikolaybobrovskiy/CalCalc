@@ -1,0 +1,12 @@
+:root[data-theme='ocean'] {
+  color-scheme: light;
+  --color-bg: #f5f8fc;
+  --color-surface: #e8eef6;
+  --color-text: #14233a;
+  --color-muted: #5c6f8a;
+  --color-border: #cfd9e6;
+  --color-accent: #2563eb;
+  --color-accent-fg: #ffffff;
+  --color-accent-soft: #dbe7ff;
+  --radius: 12px;
+}

@@ -1,0 +1,15 @@
+:root[data-theme='peach'] {
+  color-scheme: light;
+  --color-bg: #fff8f2;
+  --color-surface: #ffffffcc;
+  --color-text: #3b2a28;
+  --color-muted: #8a6f6a;
+  --color-border: #f0d9cf;
+  --color-accent: #ff7a59;
+  --color-accent-fg: #ffffff;
+  --color-accent-soft: #ffe1d6;
+  --radius: 18px;
+  --space-4: 18px;
+  --page-background: linear-gradient(#fff3e6, #ffe6e0);
+  --totals-shadow: 0 4px 14px #c0705022;
+}

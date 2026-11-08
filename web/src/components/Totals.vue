@@ -32,7 +32,10 @@ defineProps<{ totals: NutritionValues | null }>()
 .totals {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius);
-  background: var(--color-surface);
+  border: var(--totals-border);
+  background: var(--totals-background);
+  box-shadow: var(--totals-shadow);
+  color: var(--totals-color);
   margin-bottom: var(--space-3);
 }
 
@@ -45,10 +48,12 @@ defineProps<{ totals: NutritionValues | null }>()
 .value {
   font-size: var(--font-huge);
   font-weight: 700;
+  color: var(--totals-value-color);
+  text-shadow: var(--totals-value-shadow);
 }
 
 .unit {
-  color: var(--color-muted);
+  color: var(--totals-muted);
 }
 
 .macros {
@@ -59,7 +64,7 @@ defineProps<{ totals: NutritionValues | null }>()
 
 .macros dt {
   font-size: var(--font-small);
-  color: var(--color-muted);
+  color: var(--totals-muted);
 }
 
 .macros dd {

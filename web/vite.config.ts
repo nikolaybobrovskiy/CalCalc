@@ -57,6 +57,8 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Keep raw CSS contract imports intact; ordinary component CSS stays disabled in jsdom.
+    css: { include: [/\?raw$/] },
     setupFiles: ['./src/testSetup.ts'],
     include: ['src/**/*.spec.ts'],
   },

@@ -1,0 +1,15 @@
+:root[data-theme='paper'] {
+  color-scheme: light;
+  --color-bg: #faf7f0;
+  --color-surface: #f0ebdf;
+  --color-text: #1c1a17;
+  --color-muted: #6e675b;
+  --color-border: #d8d0bf;
+  --color-accent: #1c1a17;
+  --color-accent-fg: #faf7f0;
+  --color-accent-soft: #e6dfcd;
+  --radius: 4px;
+  --font-family: Georgia, 'Iowan Old Style', serif;
+  --totals-background: transparent;
+  --totals-border: 1px solid var(--color-text);
+}

@@ -1,0 +1,21 @@
+:root[data-theme='terminal'] {
+  color-scheme: dark;
+  --color-bg: #0b0f0d;
+  --color-surface: #111a15;
+  --color-text: #c9f5d9;
+  --color-muted: #5b7a69;
+  --color-border: #1f3a2b;
+  --color-accent: #4cff91;
+  --color-accent-fg: #04140a;
+  --color-accent-soft: #12301f;
+  --color-danger: #f2a49f;
+  --color-warning: #f0c060;
+  --color-star: #f2c14e;
+  --color-toast-bg: #c9f5d9;
+  --color-toast-fg: #0b0f0d;
+  --radius: 3px;
+  --font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --font-size: 14px;
+  --totals-value-color: var(--color-accent);
+  --totals-value-shadow: 0 0 12px #4cff9155;
+}
