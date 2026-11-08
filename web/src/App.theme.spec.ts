@@ -21,6 +21,7 @@ afterEach(() => {
 it('offers the current look and all six reference themes, even before sign-in', async () => {
   const wrapper = mount(App, { global: { stubs: ['ScreenView', 'SyncStatus'] } })
   try {
+    await wrapper.get('[data-test="app-menu-trigger"]').trigger('click')
     const picker = wrapper.get('select[aria-label="Theme"]')
     expect(picker.findAll('option').map((option) => option.text())).toEqual([
       'Current (system)', 'Peach', 'Terminal', 'Violet OLED', 'Ocean', 'Paper', 'Sunset card',

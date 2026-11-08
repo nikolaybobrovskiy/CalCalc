@@ -112,6 +112,7 @@ it('clears private toasts immediately and keeps late sync toasts hidden while dr
   auth.session.state.user = { ...user, username: 'bob', id: '00000000-0000-4000-8000-000000000002' }
   auth.session.state.ready = true
   await flushPromises()
+  await wrapper.get('[data-test="app-menu-trigger"]').trigger('click')
   expect(wrapper.text()).toContain('bob')
   expect(wrapper.text()).not.toContain('PRIVATE')
 })
@@ -122,7 +123,8 @@ it('does not reload during the announcing tab’s deferred logout HTTP request',
   vi.stubGlobal('fetch', vi.fn(() => logout.promise))
   const App = (await import('./App.vue')).default
   wrapper = mount(App, { global: { stubs: ['ScreenView', 'SyncStatus', 'RouterLink'] } })
-  await wrapper.get('.app-bar button').trigger('click')
+  await wrapper.get('[data-test="app-menu-trigger"]').trigger('click')
+  await wrapper.get('[data-test="app-menu-signout"]').trigger('click')
   await flushPromises()
   expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.anything())
   expect(reload).not.toHaveBeenCalled()

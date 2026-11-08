@@ -6,7 +6,7 @@ import { announceSessionChange, session } from '@/session'
 import { useRegisterSW } from 'virtual:pwa-register/vue'
 import ScreenView from '@/components/ScreenView.vue'
 import SyncStatus from '@/components/SyncStatus.vue'
-import ThemePicker from '@/components/ThemePicker.vue'
+import AppMenu from '@/components/AppMenu.vue'
 import { useToasts } from '@/composables/useToasts'
 import { hasUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { appSync } from '@/data/appSync'
@@ -40,13 +40,8 @@ const showUpdate = computed(() => needRefresh.value && !hasUnsavedChanges.value)
       <button type="button" class="btn btn-small" @click="updateServiceWorker(true)">Reload</button>
     </div>
     <header class="app-bar">
-      <ThemePicker />
-      <template v-if="session.state.ready && session.state.user">
-        <span>{{ session.state.user.username }}</span>
-        <RouterLink v-if="session.canAdmin()" to="/admin" class="btn">Users</RouterLink>
-        <button type="button" class="btn" @click="logout">Sign out</button>
-        <SyncStatus v-if="!session.state.offline" :engine="appSync" />
-      </template>
+      <AppMenu :user="session.state.ready ? session.state.user : null" :can-admin="session.state.ready && !!session.state.user && session.canAdmin()" @sign-out="logout" />
+      <SyncStatus v-if="session.state.ready && session.state.user && !session.state.offline" :engine="appSync" />
     </header>
     <p v-if="!session.state.ready" class="page" role="status">Verifying session…</p>
     <LoginView v-else-if="!session.state.user" />
@@ -75,9 +70,8 @@ const showUpdate = computed(() => needRefresh.value && !hasUnsavedChanges.value)
 
 .app-bar {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--space-2);
   /* viewport-fit=cover: keep the status below the notch / status bar of the phone. */
   padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-4) 0;
