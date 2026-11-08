@@ -179,6 +179,8 @@ body {
   background: var(--color-bg);
   color: var(--color-text);
   font: inherit;
+  /* Prevent iPhone focus zoom without disabling the user's pinch-to-zoom. */
+  font-size: max(1rem, 1em);
 }
 
 .input:focus {

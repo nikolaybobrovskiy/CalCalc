@@ -3,6 +3,15 @@ import { expect, it } from 'vitest'
 const styles = Object.values(import.meta.glob<string>('./styles/**/*.css', { query: '?raw', import: 'default', eager: true })).join('\n')
 const base = import.meta.glob<string>('./styles/base.css', { query: '?raw', import: 'default', eager: true })['./styles/base.css']
 
+it('keeps form text at least 16px even inside compact themes and picker labels', () => {
+  // iPhone focus zoom is triggered by small control text, not the surrounding page text.
+  expect(base).toMatch(/:root\s*\{[^}]*font-size:\s*16px;/)
+  const input = base.match(/\.input\s*\{([^}]+)\}/)?.[1] ?? ''
+  expect(input).toMatch(/font:\s*inherit;/)
+  expect(input).toMatch(/font-size:\s*max\(1rem,\s*1em\);/)
+  expect(input.indexOf('font-size:')).toBeGreaterThan(input.indexOf('font:'))
+})
+
 it('defines the six reference palettes without letting system dark mode replace explicit themes', () => {
   const palettes = {
     peach: ['#fff8f2', '#ffffffcc', '#3b2a28', '#8a6f6a', '#f0d9cf', '#ff7a59', '#ffffff', '#ffe1d6', '18px'],
