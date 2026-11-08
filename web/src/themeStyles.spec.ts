@@ -12,6 +12,15 @@ it('keeps form text at least 16px even inside compact themes and picker labels',
   expect(input.indexOf('font-size:')).toBeGreaterThan(input.indexOf('font:'))
 })
 
+it('keeps date fields in the form width instead of using iOS native minimum sizing', () => {
+  const date = base.match(/\.input\[type=['"]date['"]\]\s*\{([^}]+)\}/)?.[1] ?? ''
+  // Native iOS date appearance can force content-box sizing despite the shared border-box rule.
+  expect(date).toMatch(/-webkit-appearance:\s*none;/)
+  expect(date).toMatch(/(?:^|\n)\s*appearance:\s*none;/)
+  expect(date).toMatch(/min-width:\s*0;/)
+  expect(date).toMatch(/max-width:\s*100%;/)
+})
+
 it('defines the six reference palettes without letting system dark mode replace explicit themes', () => {
   const palettes = {
     peach: ['#fff8f2', '#ffffffcc', '#3b2a28', '#8a6f6a', '#f0d9cf', '#ff7a59', '#ffffff', '#ffe1d6', '18px'],
