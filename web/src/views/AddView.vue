@@ -319,8 +319,8 @@ function closeBarcode(): void {
 }
 
 /**
- * A scanned or chosen code: an own food is picked as if tapped in the results (no connection
- * needed); otherwise Open Food Facts is asked through the server, which needs a connection.
+ * Every explicit barcode lookup (scan, typed-code action or retry) checks the device database
+ * first. An existing food is picked without a connection; only a miss asks Open Food Facts.
  */
 async function onBarcode(code: string): Promise<void> {
   if (retired.value) {
@@ -769,7 +769,7 @@ function retry(): void {
         :disabled="retired"
         @cancel="backToTyping"
         @create="createWithBarcode"
-        @retry="lookUp"
+        @retry="onBarcode"
         @scanned="onBarcode"
         @type-instead="backToTyping"
       />
@@ -787,7 +787,7 @@ function retry(): void {
           @select="select"
           @toggle-favorite="toggleFavorite"
           @create="openCreate"
-          @lookup="lookUp"
+          @lookup="onBarcode"
           @create-with-barcode="createWithBarcode"
         />
         <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted"> {{ t('No foods yet. Type a name to create one.') }} </p>

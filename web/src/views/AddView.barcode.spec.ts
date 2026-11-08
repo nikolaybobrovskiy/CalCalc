@@ -242,6 +242,24 @@ describe('AddView barcode', () => {
     expect(value('[data-test="food-name"]')).toBe('Nutella')
   })
 
+  it('checks existing foods again on Retry and skips Open Food Facts when the product now exists', async () => {
+    await open()
+    api.lookupOpenFoodFacts.mockResolvedValue({ kind: 'failed', category: 'timeout' })
+    await scan(KEFIR.barcode!)
+    expect(api.lookupOpenFoodFacts).toHaveBeenCalledTimes(1)
+
+    // A sync or another local edit added the product since the failed lookup.
+    repo.findFoodByBarcode.mockResolvedValue(KEFIR)
+    await wrapper.find('[data-test="barcode-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(repo.findFoodByBarcode).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('Kefir 2.5%')
+    expect(wrapper.text()).toContain('Edit food')
+    expect(api.lookupOpenFoodFacts).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="food-name"]').exists()).toBe(false)
+  })
+
   it('opens the form with only the barcode from "Create food with this barcode"', async () => {
     await open()
     api.lookupOpenFoodFacts.mockResolvedValue({ kind: 'not_found' })
@@ -292,6 +310,69 @@ describe('AddView barcode', () => {
 
     expect(api.lookupOpenFoodFacts).toHaveBeenCalledTimes(1)
     expect(value('[data-test="food-name"]')).toBe('Nutella')
+  })
+
+  it('rechecks the database before a typed-code lookup and picks an existing product', async () => {
+    await open()
+    await type(KEFIR.barcode!)
+    expect(wrapper.find('[data-test="barcode-lookup"]').exists()).toBe(true)
+
+    repo.findFoodByBarcode.mockResolvedValue(KEFIR)
+    await wrapper.find('[data-test="barcode-lookup"]').trigger('click')
+    await flushPromises()
+
+    expect(repo.findFoodByBarcode).toHaveBeenCalledWith(KEFIR.barcode)
+    expect(wrapper.text()).toContain('Kefir 2.5%')
+    expect(wrapper.text()).toContain('Edit food')
+    expect(api.lookupOpenFoodFacts).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="food-name"]').exists()).toBe(false)
+  })
+
+  it('waits for the database miss before asking Open Food Facts for a typed code', async () => {
+    await open()
+    await type(NUTELLA.barcode)
+    let finish: (food: FoodSearchItem | null) => void = () => {}
+    repo.findFoodByBarcode.mockImplementation(() => new Promise<FoodSearchItem | null>((resolve) => { finish = resolve }))
+    api.lookupOpenFoodFacts.mockResolvedValue(found())
+
+    await wrapper.find('[data-test="barcode-lookup"]').trigger('click')
+    await flushPromises()
+    expect(repo.findFoodByBarcode).toHaveBeenCalledWith(NUTELLA.barcode)
+    expect(api.lookupOpenFoodFacts).not.toHaveBeenCalled()
+
+    finish(null)
+    await flushPromises()
+    expect(api.lookupOpenFoodFacts).toHaveBeenCalledTimes(1)
+    expect(value('[data-test="food-name"]')).toBe('Nutella')
+  })
+
+  it('does not treat a database read failure as a missing product', async () => {
+    await open()
+    await type(NUTELLA.barcode)
+    repo.findFoodByBarcode.mockRejectedValueOnce(new Error('Device store unavailable'))
+
+    await wrapper.find('[data-test="barcode-lookup"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="barcode-message"]').text()).toBe('Your foods could not be read on this device.')
+    expect(api.lookupOpenFoodFacts).not.toHaveBeenCalled()
+  })
+
+  it('drops a pending database lookup when the user changes the typed code', async () => {
+    await open()
+    await type(NUTELLA.barcode)
+    let finish: (food: FoodSearchItem | null) => void = () => {}
+    repo.findFoodByBarcode.mockImplementationOnce(() => new Promise<FoodSearchItem | null>((resolve) => { finish = resolve }))
+
+    await wrapper.find('[data-test="barcode-lookup"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="search-input"]').setValue('milk')
+    finish(null)
+    await flushPromises()
+
+    expect(api.lookupOpenFoodFacts).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="food-name"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="barcode-result"]').exists()).toBe(false)
   })
 
   it('greys the lookup row offline', async () => {
