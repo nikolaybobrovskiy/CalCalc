@@ -3,8 +3,9 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ApiError, entryText, getHealth } from '@/api/client'
 import { appSync } from '@/data/appSync'
 import { localAccountId } from '@/data/db'
+import { localeTag } from '@/locale'
 import {
-  speechErrorMessage, speechRecognizer, SPEECH_LANG, SPEECH_NOT_STARTED, SPEECH_START_TIMEOUT_MS, SPEECH_STOP_TIMEOUT_MS,
+  speechErrorMessage, speechRecognizer, SPEECH_NOT_STARTED, SPEECH_START_TIMEOUT_MS, SPEECH_STOP_TIMEOUT_MS,
   transcriptOf, type SpeechRecognizer,
 } from '@/lib/speech'
 
@@ -100,7 +101,7 @@ export function useVoiceEntry(date: Ref<string>) {
     const mine = ++run
     const recognition = new Recognizer()
     recognizer = recognition
-    recognition.lang = SPEECH_LANG
+    recognition.lang = localeTag.value
     recognition.continuous = false
     recognition.interimResults = true
     recognition.maxAlternatives = 1

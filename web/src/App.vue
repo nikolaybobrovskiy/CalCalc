@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed } from 'vue'
 import LoginView from '@/views/LoginView.vue'
 import { request } from '@/api/client'
@@ -36,22 +37,22 @@ const showUpdate = computed(() => needRefresh.value && !hasUnsavedChanges.value)
 <template>
   <div class="app">
     <div v-if="showUpdate" class="update-banner" role="status">
-      <span>New version available</span>
-      <button type="button" class="btn btn-small" @click="updateServiceWorker(true)">Reload</button>
+      <span>{{ t('New version available') }}</span>
+      <button type="button" class="btn btn-small" @click="updateServiceWorker(true)">{{ t('Reload') }}</button>
     </div>
     <header class="app-bar">
       <AppMenu :user="session.state.ready ? session.state.user : null" :can-admin="session.state.ready && !!session.state.user && session.canAdmin()" @sign-out="logout" />
       <SyncStatus v-if="session.state.ready && session.state.user && !session.state.offline" :engine="appSync" />
     </header>
-    <p v-if="!session.state.ready" class="page" role="status">Verifying session…</p>
+    <p v-if="!session.state.ready" class="page" role="status">{{ t('Verifying session…') }}</p>
     <LoginView v-else-if="!session.state.user" />
     <template v-else>
-      <p v-if="session.state.offline" class="page" role="status">Offline account: {{ session.state.user.username }}. Administration is unavailable until verified online.</p>
+      <p v-if="session.state.offline" class="page" role="status">{{ t('Offline account: {name}. Administration is unavailable until verified online.', { name: session.state.user.username }) }}</p>
       <ScreenView />
     </template>
     <div v-if="session.state.ready && session.state.user" class="toasts" aria-live="polite">
       <button v-for="toast in toasts" :key="toast.id" type="button" class="toast" @click="dismiss(toast.id)">
-        {{ toast.message }}
+        {{ t(toast.message) }}
       </button>
     </div>
   </div>

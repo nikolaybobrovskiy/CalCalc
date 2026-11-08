@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, nextTick, ref, watch } from 'vue'
 import { ApiError } from '@/api/client'
 import type { ManufacturerView } from '@/api/types'
@@ -98,16 +99,16 @@ async function discard(): Promise<void> {
     v-if="!editing"
     type="button"
     class="btn btn-icon"
-    aria-label="Edit manufacturer name"
-    title="Edit manufacturer name"
+    :aria-label="t('Edit manufacturer name')"
+    :title="t('Edit manufacturer name')"
     :disabled="disabled"
     data-test="manufacturer-rename"
     @click="start"
   >
     ✎
   </button>
-  <div v-if="editing" class="rename" role="group" aria-label="Edit manufacturer name" data-test="manufacturer-rename-editor">
-    <label class="muted small" for="manufacturer-rename-name">New name. It applies to all foods of this manufacturer.</label>
+  <div v-if="editing" class="rename" role="group" :aria-label="t('Edit manufacturer name')" data-test="manufacturer-rename-editor">
+    <label class="muted small" for="manufacturer-rename-name">{{ t('New name. It applies to all foods of this manufacturer.') }}</label>
     <div class="row">
       <input
         id="manufacturer-rename-name"
@@ -122,17 +123,17 @@ async function discard(): Promise<void> {
         data-test="manufacturer-rename-input"
         @keydown="onKeydown"
       />
-      <button type="button" class="btn btn-small btn-primary" :disabled="saving" data-test="manufacturer-rename-save" @click="save">Save</button>
-      <button type="button" class="btn btn-small" :disabled="saving" data-test="manufacturer-rename-cancel" @click="cancel">Cancel</button>
+      <button type="button" class="btn btn-small btn-primary" :disabled="saving" data-test="manufacturer-rename-save" @click="save">{{ t('Save') }}</button>
+      <button type="button" class="btn btn-small" :disabled="saving" data-test="manufacturer-rename-cancel" @click="cancel">{{ t('Cancel') }}</button>
     </div>
-    <span v-if="error" class="field-error" data-test="manufacturer-rename-error">{{ error }}</span>
+    <span v-if="error" class="field-error" data-test="manufacturer-rename-error">{{ t(error) }}</span>
   </div>
   <div v-if="rejection" class="rejected" role="alert" data-test="manufacturer-rename-rejected">
-    <span class="error-text">{{ rejectedMessage(rejection) }}</span>
-    <span class="muted small">Rename it again to fix it, or discard the change.</span>
-    <button type="button" class="btn btn-small btn-danger" :disabled="discarding" data-test="manufacturer-rename-discard" @click="discard">Discard change</button>
+    <span class="error-text">{{ rejectedMessage(rejection, t) }}</span>
+    <span class="muted small">{{ t('Rename it again to fix it, or discard the change.') }}</span>
+    <button type="button" class="btn btn-small btn-danger" :disabled="discarding" data-test="manufacturer-rename-discard" @click="discard">{{ t('Discard change') }}</button>
   </div>
-  <span v-else-if="pending" class="muted small pending" data-test="manufacturer-rename-pending">Manufacturer change not synced yet.</span>
+  <span v-else-if="pending" class="muted small pending" data-test="manufacturer-rename-pending">{{ t('Manufacturer change not synced yet.') }}</span>
 </template>
 
 <style scoped>

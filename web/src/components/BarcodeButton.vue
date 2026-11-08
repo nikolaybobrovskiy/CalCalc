@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { shallowRef } from 'vue'
 import BarcodeScanner from './BarcodeScanner.vue'
 import { loadReader, openCamera, type BarcodeReader } from '@/lib/scanner'
@@ -44,8 +45,8 @@ function onType(): void {
 </script>
 
 <template>
-  <button type="button" class="btn" :class="text ? 'btn-small' : 'btn-icon'" :aria-label="label" :disabled="disabled || open !== null" data-test="barcode-button" @click="start">
-    {{ text || '▥' }}
+  <button type="button" class="btn" :class="text ? 'btn-small' : 'btn-icon'" :aria-label="t(label)" :disabled="disabled || open !== null" data-test="barcode-button" @click="start">
+    {{ t(text || '▥') }}
   </button>
   <BarcodeScanner v-if="open" :camera="open.camera" :reader="open.reader" @code="onCode" @cancel="onCancel" @type="onType" />
 </template>

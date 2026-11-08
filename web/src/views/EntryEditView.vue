@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AmountPanel, { type AmountValue, type AmountFood } from '@/components/AmountPanel.vue'
@@ -251,7 +252,7 @@ async function remove(): Promise<void> {
     goBack(router)
   } catch (e) {
     if (!retired.value) {
-      show(e instanceof ApiError ? `Not deleted: ${e.message}` : 'Not deleted')
+      show(e instanceof ApiError ? () => t('Not deleted: {error}', { error: t(e.message) }) : 'Not deleted')
     }
   } finally {
     deleting.value = false
@@ -288,17 +289,17 @@ onMounted(load)
 <template>
   <main class="page">
     <header class="page-header">
-      <button type="button" class="btn btn-icon" aria-label="Back" @click="goBack(router)">←</button>
-      <h1>Edit entry</h1>
+      <button type="button" class="btn btn-icon" :aria-label="t('Back')" @click="goBack(router)">←</button>
+      <h1>{{ t('Edit entry') }}</h1>
     </header>
 
     <RetiredNotice v-if="retired" />
 
     <p v-if="loadError" class="error-text">
-      {{ loadError }}
-      <button type="button" class="btn btn-small" :disabled="retired" @click="load">Retry</button>
+      {{ t(loadError) }}
+      <button type="button" class="btn btn-small" :disabled="retired" @click="load">{{ t('Retry') }}</button>
     </p>
-    <p v-else-if="!entry || !panelFood" class="muted">Loading…</p>
+    <p v-else-if="!entry || !panelFood" class="muted">{{ t('Loading…') }}</p>
 
     <template v-if="entry && panelFood">
       <RejectedNotice v-if="rejection" :change="rejection" :busy="busy || discardingRejected" @discard="discardRejected" />
@@ -313,17 +314,17 @@ onMounted(load)
         @save="save"
       >
         <div class="field">
-          <label for="entry-date">Date</label>
+          <label for="entry-date">{{ t('Date') }}</label>
           <input id="entry-date" v-model="date" class="input" type="date" :disabled="busy" data-test="entry-date" />
-          <span v-if="dateError" class="field-error">{{ dateError }}</span>
-          <span v-for="m in saver.error.value?.fieldErrors.date ?? rejectedErrors.date ?? []" :key="m" class="field-error">{{ m }}</span>
+          <span v-if="dateError" class="field-error">{{ t(dateError) }}</span>
+          <span v-for="m in saver.error.value?.fieldErrors.date ?? rejectedErrors.date ?? []" :key="m" class="field-error">{{ t(m) }}</span>
         </div>
         <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="save" />
       </AmountPanel>
 
       <div class="row actions">
-        <RouterLink v-if="entry.foodId !== null" class="btn" :to="{ name: 'food', params: { id: entry.foodId } }">Edit food</RouterLink>
-        <button type="button" class="btn btn-danger" :disabled="deleting || busy" data-test="entry-delete" @click="remove">Delete entry</button>
+        <RouterLink v-if="entry.foodId !== null" class="btn" :to="{ name: 'food', params: { id: entry.foodId } }">{{ t('Edit food') }}</RouterLink>
+        <button type="button" class="btn btn-danger" :disabled="deleting || busy" data-test="entry-delete" @click="remove">{{ t('Delete entry') }}</button>
       </div>
     </template>
   </main>

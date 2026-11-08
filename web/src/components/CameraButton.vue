@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { ref } from 'vue'
 
 // The camera icon in the search field (design item 53) and on the food form (item 74): the phone
@@ -27,7 +28,7 @@ function onChange(event: Event): void {
 
 <template>
   <template v-if="enabled">
-    <button type="button" class="btn btn-icon" :aria-label="label" :title="label" :disabled="disabled" data-test="camera-button" @click="open">📷</button>
+    <button type="button" class="btn btn-icon" :aria-label="t(label)" :title="t(label)" :disabled="disabled" data-test="camera-button" @click="open">📷</button>
     <input
       ref="input"
       class="file"

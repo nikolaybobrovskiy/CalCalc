@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import BarcodeButton from './BarcodeButton.vue'
 
 // Shown in place of the search results while a barcode is looked up in Open Food Facts, and when
@@ -40,17 +41,17 @@ const canScanAgain = (kind: BarcodeState['kind']): boolean => kind !== 'failed' 
   <section class="barcode-result" data-test="barcode-result">
     <p v-if="props.state.kind === 'looking'" class="row" role="status">
       <span class="spinner" aria-hidden="true" />
-      <span>Looking up {{ props.state.code }} in Open Food Facts…</span>
-      <button type="button" class="btn btn-small" data-test="barcode-cancel" @click="emit('cancel')">Cancel</button>
+      <span>{{ t('Looking up {code} in Open Food Facts…', { code: props.state.code }) }}</span>
+      <button type="button" class="btn btn-small" data-test="barcode-cancel" @click="emit('cancel')">{{ t('Cancel') }}</button>
     </p>
     <template v-else>
-      <p class="message" role="alert" data-test="barcode-message">{{ message(props.state) }}</p>
-      <p class="muted small">Barcode {{ props.state.code }}</p>
+      <p class="message" role="alert" data-test="barcode-message">{{ t(message(props.state)) }}</p>
+      <p class="muted small">{{ t('Barcode {code}', { code: props.state.code }) }}</p>
       <div class="row">
-        <button v-if="canRetry(props.state.kind)" type="button" class="btn btn-small" :disabled="disabled" data-test="barcode-retry" @click="emit('retry', props.state.code)">Retry</button>
-        <button type="button" class="btn btn-small" :disabled="disabled" data-test="barcode-create-food" @click="emit('create', props.state.code)">Create food with this barcode</button>
+        <button v-if="canRetry(props.state.kind)" type="button" class="btn btn-small" :disabled="disabled" data-test="barcode-retry" @click="emit('retry', props.state.code)">{{ t('Retry') }}</button>
+        <button type="button" class="btn btn-small" :disabled="disabled" data-test="barcode-create-food" @click="emit('create', props.state.code)">{{ t('Create food with this barcode') }}</button>
         <!-- Shown only when no lookup runs, so nothing needs dropping when it starts. -->
-        <BarcodeButton v-if="canScanAgain(props.state.kind)" :disabled="disabled" text="Scan again" label="Scan again" @code="emit('scanned', $event)" @type="emit('typeInstead')" />
+        <BarcodeButton v-if="canScanAgain(props.state.kind)" :disabled="disabled" :text="t('Scan again')" :label="t('Scan again')" @code="emit('scanned', $event)" @type="emit('typeInstead')" />
       </div>
     </template>
   </section>

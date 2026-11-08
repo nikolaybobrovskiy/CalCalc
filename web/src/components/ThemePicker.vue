@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { setTheme, theme, themes } from '@/theme'
 
 function change(event: Event): void {
@@ -8,9 +9,9 @@ function change(event: Event): void {
 
 <template>
   <label class="theme-picker">
-    <span class="muted">Theme</span>
-    <select class="input" aria-label="Theme" :value="theme" @change="change">
-      <option v-for="option in themes" :key="option.id" :value="option.id">{{ option.name }}</option>
+    <span class="muted">{{ t('Theme') }}</span>
+    <select class="input" :aria-label="t('Theme')" :value="theme" @change="change">
+      <option v-for="option in themes" :key="option.id" :value="option.id">{{ t(option.name) }}</option>
     </select>
   </label>
 </template>

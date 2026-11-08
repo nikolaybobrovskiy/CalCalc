@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import type { FoodSearchItem } from '@/api/types'
 import type { SyncMark as Mark } from '@/data/sync'
 import { formatAmount } from '@/lib/nutrition'
@@ -20,12 +21,12 @@ const emit = defineEmits<{
 
 function basisLabel(item: FoodSearchItem): string {
   if (item.basis === 'Per100g') {
-    return `${formatAmount(item.kcal)} kcal / 100 g`
+    return t('{kcal} kcal / 100 g', { kcal: formatAmount(item.kcal) })
   }
   // A per-portion food without a weight is shown per portion only.
   return item.standardPortionGrams == null
-    ? `${formatAmount(item.kcal)} kcal / 1 portion`
-    : `${formatAmount(item.kcal)} kcal / portion ${formatAmount(item.standardPortionGrams)} g`
+    ? t('{kcal} kcal / 1 portion', { kcal: formatAmount(item.kcal) })
+    : t('{kcal} kcal / portion {grams} g', { kcal: formatAmount(item.kcal), grams: formatAmount(item.standardPortionGrams) })
 }
 </script>
 
@@ -37,7 +38,7 @@ function basisLabel(item: FoodSearchItem): string {
         class="btn btn-icon star"
         :class="{ on: item.isFavorite }"
         :aria-pressed="item.isFavorite"
-        :aria-label="item.isFavorite ? `Remove ${item.name} from favourites` : `Add ${item.name} to favourites`"
+        :aria-label="t(item.isFavorite ? 'Remove {name} from favourites' : 'Add {name} to favourites', { name: item.name })"
         @click="emit('toggleFavorite', item)"
       >
         {{ item.isFavorite ? '★' : '☆' }}
@@ -46,24 +47,24 @@ function basisLabel(item: FoodSearchItem): string {
         <span class="name">
           {{ item.name }}<span v-if="item.manufacturerName" class="muted"> · {{ item.manufacturerName }}</span><SyncMark v-if="marks?.[item.id]" :mark="marks[item.id]" />
         </span>
-        <span class="kcal muted">{{ basisLabel(item) }}</span>
+        <span class="kcal muted">{{ t(basisLabel(item)) }}</span>
       </button>
     </li>
     <li v-if="createText" class="result">
       <button type="button" class="pick create" data-test="create-food" @click="emit('create', createText)">
-        <span class="name">Create '{{ createText }}'</span>
+        <span class="name">{{ t("Create '{name}'", { name: createText }) }}</span>
       </button>
     </li>
     <template v-if="barcode">
       <li class="result">
         <button type="button" class="pick create" :disabled="!online" data-test="barcode-lookup" @click="emit('lookup', barcode)">
-          <span class="name">Look up {{ barcode }} in Open Food Facts</span>
-          <span v-if="!online" class="kcal muted">needs a connection</span>
+          <span class="name">{{ t('Look up {code} in Open Food Facts', { code: barcode }) }}</span>
+          <span v-if="!online" class="kcal muted">{{ t('needs a connection') }}</span>
         </button>
       </li>
       <li class="result">
         <button type="button" class="pick create" data-test="barcode-create" @click="emit('createWithBarcode', barcode)">
-          <span class="name">Create food with barcode {{ barcode }}</span>
+          <span class="name">{{ t('Create food with barcode {code}', { code: barcode }) }}</span>
         </button>
       </li>
     </template>

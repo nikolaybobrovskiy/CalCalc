@@ -10,8 +10,10 @@ import './styles/themes/ocean.css'
 import './styles/themes/paper.css'
 import './styles/themes/sunset-card.css'
 import { initializeTheme } from './theme'
+import { initializeLocale } from './locale'
 
 initializeTheme()
+initializeLocale()
 createApp(App).use(router).mount('#app')
 installSessionEvents()
 void session.boot()

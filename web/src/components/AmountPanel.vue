@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { NutritionValues, NutritionBasis, PortionDto } from '@/api/types'
 import { forFood, forPortionAmount, formatAmount, formatFraction, gramsFromFraction, parseNumber } from '@/lib/nutrition'
@@ -174,7 +175,7 @@ onMounted(() => {
     </div>
 
     <div v-if="portionAmount" class="field">
-      <span class="label">Amount, portions{{ portionOnly ? '' : ' (1 = one standard portion)' }}</span>
+      <span class="label">{{ t('Amount, portions') }}{{ t(portionOnly ? '' : ' (1 = one standard portion)') }}</span>
       <div class="row">
         <button
           v-for="fraction in FRACTIONS"
@@ -202,12 +203,12 @@ onMounted(() => {
         data-test="amount-fraction"
         @input="onFractionInput"
       />
-      <span v-if="fractionInvalid" class="field-error">Enter a number of portions.</span>
-      <span v-for="message in amountErrors" :key="message" class="field-error">{{ message }}</span>
+      <span v-if="fractionInvalid" class="field-error">{{ t('Enter a number of portions.') }}</span>
+      <span v-for="message in amountErrors" :key="message" class="field-error">{{ t(message) }}</span>
     </div>
 
     <div v-else class="field">
-      <label for="amount-grams">Grams</label>
+      <label for="amount-grams">{{ t('Grams') }}</label>
       <input
         id="amount-grams"
         ref="gramsInput"
@@ -221,12 +222,12 @@ onMounted(() => {
         data-test="amount-grams"
         @input="onGramsInput"
       />
-      <span v-if="gramsInvalid" class="field-error">Enter a number of grams.</span>
-      <span v-for="message in amountErrors" :key="message" class="field-error">{{ message }}</span>
+      <span v-if="gramsInvalid" class="field-error">{{ t('Enter a number of grams.') }}</span>
+      <span v-for="message in amountErrors" :key="message" class="field-error">{{ t(message) }}</span>
     </div>
 
     <div v-if="hasStandardPortion && !portionAmount" class="field">
-      <span class="label">Standard portion ({{ formatAmount(food.standardPortionGrams!) }} g)</span>
+      <span class="label">{{ t('Standard portion ({grams} g)', { grams: formatAmount(food.standardPortionGrams!) }) }}</span>
       <div class="row">
         <button
           v-for="fraction in FRACTIONS"
@@ -244,26 +245,26 @@ onMounted(() => {
     </div>
 
     <div v-if="food.portions.length > 0 && (!portionAmount || hasStandardPortion)" class="field">
-      <span class="label">Portions</span>
+      <span class="label">{{ t('Portions') }}</span>
       <div class="row">
         <button v-for="portion in food.portions" :key="portion.id ?? portion.name ?? ''" type="button" class="btn" :disabled="busy" :data-test="`portion-${portion.name}`" @click="choosePortion(portion)">
-          {{ portion.name }} ({{ formatAmount(portion.grams ?? 0) }} g)
+          {{ portion.name }} ({{ formatAmount(portion.grams ?? 0) }} {{ t('g') }})
         </button>
       </div>
     </div>
 
     <div class="preview" data-test="amount-preview">
       <template v-if="preview">
-        <strong>{{ formatAmount(preview.kcal) }} kcal</strong>
-        <span class="muted">P {{ formatAmount(preview.protein) }} · F {{ formatAmount(preview.fat) }} · C {{ formatAmount(preview.carbs) }}</span>
+        <strong>{{ formatAmount(preview.kcal) }} {{ t('kcal') }}</strong>
+        <span class="muted">{{ t('P') }} {{ formatAmount(preview.protein) }} {{ t('· F') }} {{ formatAmount(preview.fat) }} {{ t('· C') }} {{ formatAmount(preview.carbs) }}</span>
       </template>
-      <span v-else class="muted">Enter an amount</span>
+      <span v-else class="muted">{{ t('Enter an amount') }}</span>
     </div>
 
     <slot />
 
     <button type="submit" class="btn btn-primary save" :disabled="busy || !canSave" data-test="amount-save">
-      {{ saveLabel }}
+      {{ t(saveLabel) }}
     </button>
   </form>
 </template>

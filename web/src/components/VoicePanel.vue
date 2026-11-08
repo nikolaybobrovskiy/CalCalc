@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { nextTick, ref, watch } from 'vue'
 import { SYNC_FAILED_NOTE, type VoiceState } from '@/composables/useVoiceEntry'
 
@@ -21,29 +22,29 @@ watch(() => props.state.kind, (kind) => {
 <template>
   <section class="voice" aria-live="polite" data-test="voice-panel">
     <template v-if="state.kind === 'listening'">
-      <p class="label"><span class="dot" aria-hidden="true"></span> Listening… say what you ate and how much.</p>
+      <p class="label"><span class="dot" aria-hidden="true"></span> {{ t('Listening… say what you ate and how much.') }}</p>
       <p class="live" data-test="voice-live">
         {{ state.text }}<span v-if="state.interim" class="muted">{{ state.text ? " " : "" }}{{ state.interim }}</span>
       </p>
       <div class="row">
-        <button type="button" class="btn btn-primary" data-test="voice-stop" @click="emit('stop')">Stop</button>
-        <button type="button" class="btn" data-test="voice-cancel" @click="emit('cancel')">Cancel</button>
+        <button type="button" class="btn btn-primary" data-test="voice-stop" @click="emit('stop')">{{ t('Stop') }}</button>
+        <button type="button" class="btn" data-test="voice-cancel" @click="emit('cancel')">{{ t('Cancel') }}</button>
       </div>
     </template>
 
     <template v-else-if="state.kind === 'sending'">
-      <p class="label">Finding your foods…</p>
+      <p class="label">{{ t('Finding your foods…') }}</p>
       <p class="live">{{ state.text }}</p>
-      <p v-if="state.syncFailed" class="muted small" data-test="voice-sync-failed">{{ SYNC_FAILED_NOTE }}</p>
+      <p v-if="state.syncFailed" class="muted small" data-test="voice-sync-failed">{{ t(SYNC_FAILED_NOTE) }}</p>
       <div class="row">
-        <button type="button" class="btn" data-test="voice-cancel" @click="emit('cancel')">Cancel</button>
+        <button type="button" class="btn" data-test="voice-cancel" @click="emit('cancel')">{{ t('Cancel') }}</button>
       </div>
     </template>
 
     <template v-else>
-      <p v-if="state.kind === 'error'" class="error-text" data-test="voice-error">{{ state.message }}</p>
+      <p v-if="state.kind === 'error'" class="error-text" data-test="voice-error">{{ t(state.message) }}</p>
       <template v-if="state.kind === 'review' || state.editable">
-        <label class="label" for="voice-text">What you said (check, then send)</label>
+        <label class="label" for="voice-text">{{ t('What you said (check, then send)') }}</label>
         <textarea
           id="voice-text"
           ref="textarea"
@@ -53,7 +54,7 @@ watch(() => props.state.kind, (kind) => {
           data-test="voice-text"
           @input="emit('text', ($event.target as HTMLTextAreaElement).value)"
         ></textarea>
-        <p class="muted small">Only your own foods are used; nothing is saved until you save.</p>
+        <p class="muted small">{{ t('Only your own foods are used; nothing is saved until you save.') }}</p>
       </template>
       <div class="row">
         <button
@@ -64,10 +65,10 @@ watch(() => props.state.kind, (kind) => {
           data-test="voice-send"
           @click="emit('send')"
         >
-          Send
+          {{ t('Send') }}
         </button>
-        <button v-if="state.kind === 'error'" type="button" class="btn" :disabled="!online" data-test="voice-retry" @click="emit('retry')">Record again</button>
-        <button type="button" class="btn" data-test="voice-cancel" @click="emit('cancel')">Cancel</button>
+        <button v-if="state.kind === 'error'" type="button" class="btn" :disabled="!online" data-test="voice-retry" @click="emit('retry')">{{ t('Record again') }}</button>
+        <button type="button" class="btn" data-test="voice-cancel" @click="emit('cancel')">{{ t('Cancel') }}</button>
       </div>
     </template>
   </section>

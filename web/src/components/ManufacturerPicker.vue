@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { createManufacturer, searchManufacturers } from '@/data/repo'
 import type { ManufacturerView } from '@/api/types'
@@ -142,7 +143,7 @@ onBeforeUnmount(() => {
         :class="{ invalid: (props.error?.length ?? 0) > 0 }"
         type="text"
         autocomplete="off"
-        placeholder="None"
+        :placeholder="t('None')"
         :value="text"
         :disabled="creating"
         data-test="manufacturer-input"
@@ -150,12 +151,12 @@ onBeforeUnmount(() => {
         @focus="open = true"
         @blur="onBlur"
       />
-      <span v-if="creating" class="spinner" aria-label="Creating manufacturer" />
-      <button v-else-if="text" type="button" class="btn btn-icon" aria-label="Clear manufacturer" @click="clear">✕</button>
+      <span v-if="creating" class="spinner" :aria-label="t('Creating manufacturer')" />
+      <button v-else-if="text" type="button" class="btn btn-icon" :aria-label="t('Clear manufacturer')" @click="clear">✕</button>
     </div>
     <div v-if="createFailed" class="row failed">
-      <span class="error-text">Could not create the manufacturer.</span>
-      <button type="button" class="btn btn-small" @click="create">Retry</button>
+      <span class="error-text">{{ t('Could not create the manufacturer.') }}</span>
+      <button type="button" class="btn btn-small" @click="create">{{ t('Retry') }}</button>
     </div>
     <ul v-if="open && !creating && (matches.length > 0 || showCreate())" class="options">
       <li v-for="m in matches" :key="m.id">
@@ -163,11 +164,11 @@ onBeforeUnmount(() => {
       </li>
       <li v-if="showCreate() && !createFailed">
         <button type="button" class="option create" data-test="manufacturer-create" @mousedown.prevent @click="create">
-          Create '{{ text.trim() }}'
+          {{ t("Create '{name}'", { name: text.trim() }) }}
         </button>
       </li>
     </ul>
-    <span v-for="message in props.error ?? []" :key="message" class="field-error">{{ message }}</span>
+    <span v-for="message in props.error ?? []" :key="message" class="field-error">{{ t(message) }}</span>
   </div>
 </template>
 

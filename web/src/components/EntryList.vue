@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { ref, watch } from 'vue'
 import type { EntryView } from '@/api/types'
 import type { SyncMark as Mark } from '@/data/sync'
@@ -69,6 +70,10 @@ function onKey(event: KeyboardEvent, id: string) {
 
 const fractionLabel = portionLabel
 
+function displayName(entry: EntryView): string {
+  return entry.kind === 'Quick' && !entry.note ? t('Quick entry') : entry.foodName
+}
+
 function onClick(event: MouseEvent, entry: EntryView, action: 'open' | 'delete') {
   if (suppressClick && event.detail !== 0) {
     event.preventDefault()
@@ -84,9 +89,9 @@ function amountText(entry: EntryView): string {
     return 'quick'
   }
   if (entry.grams === null) {
-    return fractionLabel(entry.portionFraction ?? 1)
+    return t(fractionLabel(entry.portionFraction ?? 1))
   }
-  return `${formatAmount(entry.grams)} g${entry.portionFraction != null ? ` (${fractionLabel(entry.portionFraction)})` : ''}`
+  return `${formatAmount(entry.grams)} ${t('g')}${entry.portionFraction != null ? ` (${t(fractionLabel(entry.portionFraction))})` : ''}`
 }
 </script>
 
@@ -112,24 +117,24 @@ function amountText(entry: EntryView): string {
         @click="onClick($event, entry, 'open')"
       >
         <span class="name">
-          {{ entry.foodName }}<span v-if="entry.manufacturerName" class="muted"> · {{ entry.manufacturerName }}</span><SyncMark v-if="marks?.[entry.id]" :mark="marks[entry.id]" />
+          {{ displayName(entry) }}<span v-if="entry.manufacturerName" class="muted"> · {{ entry.manufacturerName }}</span><SyncMark v-if="marks?.[entry.id]" :mark="marks[entry.id]" />
         </span>
         <span class="amount muted">
-          {{ amountText(entry) }}<span class="pfc" data-test="entry-pfc" title="Protein, fat, carbs, g">
+          {{ t(amountText(entry)) }}<span class="pfc" data-test="entry-pfc" :title="t('Protein, fat, carbs, g')">
             · {{ formatAmount(entry.protein) }} {{ formatAmount(entry.fat) }} {{ formatAmount(entry.carbs) }}</span>
         </span>
-        <span class="kcal" data-test="entry-kcal">{{ formatAmount(entry.kcal) }} kcal</span>
+        <span class="kcal" data-test="entry-kcal">{{ formatAmount(entry.kcal) }} {{ t('kcal') }}</span>
       </button>
       <button
         v-if="revealed === entry.id"
         type="button"
         class="btn btn-danger delete"
-        :aria-label="`Delete ${entry.foodName}`"
+        :aria-label="t('Delete {name}', { name: displayName(entry) })"
         :disabled="!!deleting"
         @click="onClick($event, entry, 'delete')"
       >
         <span v-if="deleting === entry.id" class="spinner" />
-        <span v-else>Delete</span>
+        <span v-else>{{ t('Delete') }}</span>
       </button>
     </li>
   </ul>

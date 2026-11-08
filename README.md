@@ -10,6 +10,12 @@ but the upstream agent's tools are shared, not isolated per user. See the AI tru
 [operations](docs/operations.md#label-photos-hermes).
 The design is in [docs/designs/calcalc.md](docs/designs/calcalc.md).
 
+The interface supports English and Russian. The header menu's **Language** selector
+defaults to **Automatic (browser)**, choosing the first supported browser language
+(English otherwise). An explicit language choice is remembered on this device,
+including after sign-out; selecting Automatic clears that override. Dates and voice
+recognition follow the selected language. Food names and other user content are not translated.
+
 ## Prerequisites
 
 - .NET 10 SDK (pinned in `global.json`)

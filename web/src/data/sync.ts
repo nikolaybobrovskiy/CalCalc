@@ -133,8 +133,9 @@ export function overwriteMessage(event: OverwriteEvent): string {
     : `Your change to ${event.name} was replaced by a newer one from another device`
 }
 
-export function rejectedMessage(change: RejectedChange): string {
+export function rejectedMessage(change: RejectedChange, translate?: (message: string, params?: Record<string, string | number>) => string): string {
   const messages = [...new Set(Object.values(change.errors).flat())]
+  if (translate) return translate('Your change to {name} was not accepted: {errors}', { name: change.name, errors: messages.map(message => translate(message)).join(' ') })
   return `Your change to ${change.name} was not accepted: ${messages.join(' ')}`
 }
 

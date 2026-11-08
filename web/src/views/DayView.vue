@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DateSwitcher from '@/components/DateSwitcher.vue'
@@ -53,7 +54,7 @@ async function remove(entry: EntryView): Promise<void> {
     await deleteEntry(entry.id)
     show(`Deleted ${entry.foodName}`)
   } catch (e) {
-    show(e instanceof ApiError ? `Not deleted: ${e.message}` : 'Not deleted')
+    show(e instanceof ApiError ? () => t('Not deleted: {error}', { error: t(e.message) }) : 'Not deleted')
   } finally {
     deleting.value = null
     await refresh()
@@ -73,8 +74,8 @@ async function remove(entry: EntryView): Promise<void> {
         type="button"
         class="btn btn-primary voice-button"
         :class="{ active: voiceState?.kind === 'listening' }"
-        aria-label="Add by voice"
-        :title="voiceOnline ? 'Add by voice' : VOICE_OFFLINE"
+        :aria-label="t('Add by voice')"
+        :title="t(voiceOnline ? 'Add by voice' : VOICE_OFFLINE)"
         :aria-describedby="voiceOnline ? undefined : 'voice-offline'"
         :disabled="!voiceOnline || voiceState?.kind === 'sending'"
         data-test="voice-button"
@@ -83,7 +84,7 @@ async function remove(entry: EntryView): Promise<void> {
         <span aria-hidden="true">🎤&#xFE0E;</span>
       </button>
     </div>
-    <p v-if="voiceAvailable && !voiceOnline" id="voice-offline" class="muted voice-offline" data-test="voice-offline">{{ VOICE_OFFLINE }}</p>
+    <p v-if="voiceAvailable && !voiceOnline" id="voice-offline" class="muted voice-offline" data-test="voice-offline">{{ t(VOICE_OFFLINE) }}</p>
     <VoicePanel
       v-if="voiceState"
       :state="voiceState"
@@ -97,11 +98,11 @@ async function remove(entry: EntryView): Promise<void> {
 
     <p v-if="error" class="error-text">
       <!-- A day in the window comes from this device; an older one offline says "Not available offline". -->
-      {{ error.message }}
-      <button type="button" class="btn btn-small" @click="refresh">Retry</button>
+      {{ t(error.message) }}
+      <button type="button" class="btn btn-small" @click="refresh">{{ t('Retry') }}</button>
     </p>
-    <p v-else-if="loading && !day" class="muted">Loading…</p>
-    <p v-else-if="day && day.entries.length === 0" class="muted">Nothing logged on this day.</p>
+    <p v-else-if="loading && !day" class="muted">{{ t('Loading…') }}</p>
+    <p v-else-if="day && day.entries.length === 0" class="muted">{{ t('Nothing logged on this day.') }}</p>
 
     <EntryList v-if="day" :entries="day.entries" :deleting="deleting" :marks="marks" @open="openEntry" @delete="remove" />
   </main>

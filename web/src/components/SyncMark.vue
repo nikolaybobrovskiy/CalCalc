@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed } from 'vue'
 import type { SyncMark } from '@/data/sync'
 
@@ -10,7 +11,7 @@ const title = computed(() => props.mark === 'rejected'
 </script>
 
 <template>
-  <span class="sync-mark" :class="mark" :title="title" :aria-label="title" role="img" data-test="sync-mark">{{ mark === 'rejected' ? '!' : '↻' }}</span>
+  <span class="sync-mark" :class="mark" :title="t(title)" :aria-label="t(title)" role="img" data-test="sync-mark">{{ mark === 'rejected' ? '!' : '↻' }}</span>
 </template>
 
 <style scoped>

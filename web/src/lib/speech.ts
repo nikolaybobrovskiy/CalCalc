@@ -45,8 +45,6 @@ export interface SpeechRecognizer {
 
 export type SpeechRecognizerConstructor = new () => SpeechRecognizer
 
-/** The language the text is recognised in. The app has no locale setting; the user speaks Russian. */
-export const SPEECH_LANG = 'ru-RU'
 
 /** The browser's recognition constructor, or null when it has none. */
 export function speechRecognizer(): SpeechRecognizerConstructor | null {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import RejectedNotice from '@/components/RejectedNotice.vue'
@@ -160,7 +161,7 @@ async function remove(): Promise<void> {
     goBack(router)
   } catch (e) {
     if (!retired.value) {
-      show(e instanceof ApiError ? `Not deleted: ${e.message}` : 'Not deleted')
+      show(e instanceof ApiError ? () => t('Not deleted: {error}', { error: t(e.message) }) : 'Not deleted')
     }
   } finally {
     deleting.value = false
@@ -203,22 +204,22 @@ onMounted(() => {
 <template>
   <main class="page">
     <header class="page-header">
-      <button type="button" class="btn btn-icon" aria-label="Back" @click="goBack(router)">←</button>
-      <h1>{{ editing ? 'Edit quick entry' : 'Quick entry' }}<template v-if="!editing"> · {{ dateLabel(date) }}</template></h1>
+      <button type="button" class="btn btn-icon" :aria-label="t('Back')" @click="goBack(router)">←</button>
+      <h1>{{ t(editing ? 'Edit quick entry' : 'Quick entry') }}<template v-if="!editing"> · {{ dateLabel(date) }}</template></h1>
     </header>
 
     <RetiredNotice v-if="retired" />
 
     <p v-if="loadError" class="error-text">
-      {{ loadError }}
-      <button type="button" class="btn btn-small" :disabled="retired" @click="load">Retry</button>
+      {{ t(loadError) }}
+      <button type="button" class="btn btn-small" :disabled="retired" @click="load">{{ t('Retry') }}</button>
     </p>
-    <p v-else-if="!ready" class="muted">Loading…</p>
+    <p v-else-if="!ready" class="muted">{{ t('Loading…') }}</p>
 
     <RejectedNotice v-if="ready && rejection" :change="rejection" :busy="busy || discardingRejected" @discard="discardRejected" />
     <form v-if="ready" class="quick-form" novalidate @submit.prevent="save">
       <div class="field">
-        <label for="quick-kcal">Kcal</label>
+        <label for="quick-kcal">{{ t('Kcal') }}</label>
         <input
           id="quick-kcal"
           ref="kcalInput"
@@ -231,29 +232,29 @@ onMounted(() => {
           :disabled="busy"
           data-test="quick-kcal"
         />
-        <span v-for="m in fieldErrors('kcal')" :key="m" class="field-error">{{ m }}</span>
+        <span v-for="m in fieldErrors('kcal')" :key="m" class="field-error">{{ t(m) }}</span>
       </div>
 
       <div class="macros">
         <div class="field">
-          <label for="quick-protein">Protein, g</label>
+          <label for="quick-protein">{{ t('Protein, g') }}</label>
           <input id="quick-protein" v-model="draft.protein" class="input" :class="{ invalid: fieldErrors('protein').length > 0 }" type="text" inputmode="decimal" autocomplete="off" :disabled="busy" data-test="quick-protein" />
-          <span v-for="m in fieldErrors('protein')" :key="m" class="field-error">{{ m }}</span>
+          <span v-for="m in fieldErrors('protein')" :key="m" class="field-error">{{ t(m) }}</span>
         </div>
         <div class="field">
-          <label for="quick-fat">Fat, g</label>
+          <label for="quick-fat">{{ t('Fat, g') }}</label>
           <input id="quick-fat" v-model="draft.fat" class="input" :class="{ invalid: fieldErrors('fat').length > 0 }" type="text" inputmode="decimal" autocomplete="off" :disabled="busy" data-test="quick-fat" />
-          <span v-for="m in fieldErrors('fat')" :key="m" class="field-error">{{ m }}</span>
+          <span v-for="m in fieldErrors('fat')" :key="m" class="field-error">{{ t(m) }}</span>
         </div>
         <div class="field">
-          <label for="quick-carbs">Carbs, g</label>
+          <label for="quick-carbs">{{ t('Carbs, g') }}</label>
           <input id="quick-carbs" v-model="draft.carbs" class="input" :class="{ invalid: fieldErrors('carbs').length > 0 }" type="text" inputmode="decimal" autocomplete="off" :disabled="busy" data-test="quick-carbs" />
-          <span v-for="m in fieldErrors('carbs')" :key="m" class="field-error">{{ m }}</span>
+          <span v-for="m in fieldErrors('carbs')" :key="m" class="field-error">{{ t(m) }}</span>
         </div>
       </div>
 
       <div class="field">
-        <label for="quick-note">Note (optional)</label>
+        <label for="quick-note">{{ t('Note (optional)') }}</label>
         <input
           id="quick-note"
           v-model="draft.note"
@@ -261,26 +262,26 @@ onMounted(() => {
           :class="{ invalid: fieldErrors('note').length > 0 }"
           type="text"
           :maxlength="QUICK_MAX_NOTE + 50"
-          placeholder="Lunch at work"
+          :placeholder="t('Lunch at work')"
           autocomplete="off"
           :disabled="busy"
           data-test="quick-note"
         />
-        <span v-for="m in fieldErrors('note')" :key="m" class="field-error">{{ m }}</span>
+        <span v-for="m in fieldErrors('note')" :key="m" class="field-error">{{ t(m) }}</span>
       </div>
 
       <div v-if="editing" class="field">
-        <label for="quick-date">Date</label>
+        <label for="quick-date">{{ t('Date') }}</label>
         <input id="quick-date" v-model="date" class="input" type="date" :disabled="busy" data-test="quick-date" />
-        <span v-for="m in fieldErrors('date')" :key="m" class="field-error">{{ m }}</span>
+        <span v-for="m in fieldErrors('date')" :key="m" class="field-error">{{ t(m) }}</span>
       </div>
 
       <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="save" />
 
-      <button type="submit" class="btn btn-primary save" :disabled="busy" data-test="quick-save">Save</button>
+      <button type="submit" class="btn btn-primary save" :disabled="busy" data-test="quick-save">{{ t('Save') }}</button>
 
       <div v-if="editing" class="row actions">
-        <button type="button" class="btn btn-danger" :disabled="deleting || busy" data-test="quick-delete" @click="remove">Delete entry</button>
+        <button type="button" class="btn btn-danger" :disabled="deleting || busy" data-test="quick-delete" @click="remove">{{ t('Delete entry') }}</button>
       </div>
     </form>
   </main>

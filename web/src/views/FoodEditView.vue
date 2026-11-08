@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FoodForm from '@/components/FoodForm.vue'
@@ -105,7 +106,7 @@ async function save(): Promise<void> {
 
 async function archive(): Promise<void> {
   // Nothing is sent after the screen was left.
-  if (!food.value || retired.value || !window.confirm(`Delete "${food.value.name}"? It disappears from search; logged entries stay.`)) {
+  if (!food.value || retired.value || !window.confirm(t('Delete "{name}"? It disappears from search; logged entries stay.', { name: food.value.name }))) {
     return
   }
   archiving.value = true
@@ -119,7 +120,7 @@ async function archive(): Promise<void> {
     goBack(router)
   } catch (e) {
     if (!retired.value) {
-      show(e instanceof ApiError ? `Not deleted: ${e.message}` : 'Not deleted')
+      show(e instanceof ApiError ? () => t('Not deleted: {error}', { error: t(e.message) }) : 'Not deleted')
     }
   } finally {
     archiving.value = false
@@ -166,21 +167,21 @@ onBeforeUnmount(() => healthController.abort())
 <template>
   <main class="page">
     <header class="page-header">
-      <button type="button" class="btn btn-icon" aria-label="Back" @click="goBack(router)">←</button>
-      <h1>Edit food</h1>
+      <button type="button" class="btn btn-icon" :aria-label="t('Back')" @click="goBack(router)">←</button>
+      <h1>{{ t('Edit food') }}</h1>
     </header>
 
     <RetiredNotice v-if="retired" />
 
     <p v-if="loadError" class="error-text">
-      {{ loadError.kind === 'unreachable' ? 'Server unreachable.' : loadError.message }}
-      <button type="button" class="btn btn-small" :disabled="retired" @click="load">Retry</button>
+      {{ t(loadError.kind === 'unreachable' ? 'Server unreachable.' : loadError.message) }}
+      <button type="button" class="btn btn-small" :disabled="retired" @click="load">{{ t('Retry') }}</button>
     </p>
-    <p v-else-if="!draft" class="muted">Loading…</p>
+    <p v-else-if="!draft" class="muted">{{ t('Loading…') }}</p>
 
     <template v-if="draft && food">
       <RejectedNotice v-if="rejection" :change="rejection" :busy="busy || discardingRejected" @discard="discardRejected" />
-      <p v-if="food.isArchived" class="muted">This food is deleted and hidden from search.</p>
+      <p v-if="food.isArchived" class="muted">{{ t('This food is deleted and hidden from search.') }}</p>
       <FoodForm
         v-model="draft"
         mode="edit"
@@ -193,9 +194,7 @@ onBeforeUnmount(() => healthController.abort())
       >
         <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="save" />
       </FoodForm>
-      <button v-if="!food.isArchived" type="button" class="btn btn-danger archive" :disabled="archiving || busy" data-test="food-archive" @click="archive">
-        Delete food
-      </button>
+      <button v-if="!food.isArchived" type="button" class="btn btn-danger archive" :disabled="archiving || busy" data-test="food-archive" @click="archive"> {{ t('Delete food') }} </button>
     </template>
   </main>
 </template>

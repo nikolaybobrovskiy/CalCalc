@@ -2,6 +2,7 @@ import { onBeforeUnmount, ref, type Ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import type { SaveState } from '@/composables/useSave'
 import { leaveWarning } from '@/lib/leaveWarning'
+import { t } from '@/locale'
 
 /** The form of a screen, as far as leaving it is concerned. */
 export interface LeavingForm {
@@ -35,7 +36,7 @@ export function useRetireOnLeave(form: () => LeavingForm): { retired: Readonly<R
   function leave(): boolean {
     if (!retired.value) {
       const question = leaveWarning(form().state.value)
-      if (question !== null && !window.confirm(question)) {
+      if (question !== null && !window.confirm(t(question))) {
         return false
       }
       // Decided here, before the next screen loads, so an answer that arrives while it is still

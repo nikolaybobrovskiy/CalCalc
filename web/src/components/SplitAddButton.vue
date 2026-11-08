@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import type { RouteLocationRaw } from 'vue-router'
 
 /** "+ Add" with a same-height quick entry button on its right: one tap to either form. */
@@ -7,12 +8,12 @@ defineProps<{ to: RouteLocationRaw; quickTo: RouteLocationRaw }>()
 
 <template>
   <div class="split">
-    <RouterLink class="btn btn-primary main" :to="to" data-test="add-button">+ Add</RouterLink>
+    <RouterLink class="btn btn-primary main" :to="to" data-test="add-button">{{ t('+ Add') }}</RouterLink>
     <RouterLink
       class="btn btn-primary quick"
       :to="quickTo"
-      aria-label="Quick entry (kcal only)"
-      title="Quick entry (kcal only)"
+      :aria-label="t('Quick entry (kcal only)')"
+      :title="t('Quick entry (kcal only)')"
       data-test="quick-entry-button"
     >
       <span aria-hidden="true">⚡&#xFE0E;</span>

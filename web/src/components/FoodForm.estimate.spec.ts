@@ -9,6 +9,7 @@ import { ApiError } from '@/api/client'
 import type { EstimateView, RecognitionProposal, RecognitionView } from '@/api/types'
 import { emptyDraft, type FoodDraft } from '@/lib/foodDraft'
 import FoodForm from './FoodForm.vue'
+import { setLocale } from '@/locale'
 
 const api = vi.hoisted(() => ({ recognize: vi.fn(), estimateByName: vi.fn() }))
 const repo = vi.hoisted(() => ({ searchManufacturers: vi.fn(), findManufacturerByName: vi.fn() }))
@@ -73,6 +74,7 @@ describe('FoodForm estimate by name', () => {
   })
 
   afterEach(() => {
+    setLocale('en')
     wrapper?.unmount()
     wrapper = null
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true })
@@ -96,6 +98,19 @@ describe('FoodForm estimate by name', () => {
     }
     expect(wrapper!.find('[data-test="estimate-note"]').text()).toBe('AI estimate from the name: check the values, then save.')
     expect(document.activeElement?.id).toBe('food-kcal')
+  })
+
+  it.each(['estimate', 'photo'])('localizes %s input numbers without rounding source precision', async (source) => {
+    setLocale('ru')
+    const proposal = { ...LABEL, protein: 2.35, fat: null }
+    api.estimateByName.mockResolvedValue(estimate(proposal))
+    api.recognize.mockResolvedValue({ correlationId: 'c1', proposal, manufacturerId: null, candidates: [] })
+    mountForm({ ...emptyDraft('Kefir'), fat: '7,1' })
+    if (source === 'estimate') await tapName()
+    else await takePhoto()
+    expect(draft.value.protein).toBe('2,35')
+    expect(draft.value.fat).toBe('7,1')
+    expect((wrapper!.find('#food-protein').element as HTMLInputElement).value).toBe('2,35')
   })
 
   it('fills a per-portion estimate with its portion weight', async () => {

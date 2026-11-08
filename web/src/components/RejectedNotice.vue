@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { rejectedMessage, type RejectedChange } from '@/data/sync'
 
 defineProps<{ change: RejectedChange; busy?: boolean }>()
@@ -7,11 +8,9 @@ const emit = defineEmits<{ discard: [] }>()
 
 <template>
   <div class="rejected-notice" role="alert" data-test="rejected-notice">
-    <p>{{ rejectedMessage(change) }}</p>
-    <p class="muted">Fix it below and save, or discard the change to go back to the version on the server.</p>
-    <button type="button" class="btn btn-small btn-danger" :disabled="busy" data-test="rejected-notice-discard" @click="emit('discard')">
-      Discard change
-    </button>
+    <p>{{ rejectedMessage(change, t) }}</p>
+    <p class="muted">{{ t('Fix it below and save, or discard the change to go back to the version on the server.') }}</p>
+    <button type="button" class="btn btn-small btn-danger" :disabled="busy" data-test="rejected-notice-discard" @click="emit('discard')"> {{ t('Discard change') }} </button>
   </div>
 </template>
 

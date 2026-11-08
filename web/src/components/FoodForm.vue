@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ManufacturerPicker from './ManufacturerPicker.vue'
 import ManufacturerRename from './ManufacturerRename.vue'
@@ -10,7 +11,7 @@ import { resizeImage } from '@/lib/imageResize'
 import { estimateMessage, recognitionMessage } from '@/lib/recognition'
 import type { FoodDraft } from '@/lib/foodDraft'
 import type { ManufacturerView, NutritionBasis, OpenFoodFactsLookup, RecognitionProposal } from '@/api/types'
-import { formatAmount, formatFraction, parseNumber, portionLabel } from '@/lib/nutrition'
+import { formatAmount, formatFraction, formatInputNumber, parseNumber, portionLabel } from '@/lib/nutrition'
 
 const draft = defineModel<FoodDraft>({ required: true })
 const props = withDefaults(defineProps<{
@@ -150,7 +151,7 @@ function onPhotoStart(): void {
 
 /** The label's number as printed; a value the label did not give keeps the field as it is. */
 function fill(current: string, value: number | null): string {
-  return value == null ? current : String(value)
+  return value == null ? current : formatInputNumber(value)
 }
 
 /**
@@ -389,21 +390,21 @@ const NUTRIENTS = [
 <template>
   <form class="food-form" novalidate @submit.prevent="submit">
     <p v-if="openFoodFacts" class="off-note" data-test="off-note">
-      From Open Food Facts: check the values against the package.
-      <template v-if="offUnitNote"><br />{{ offUnitNote }}</template>
+      {{ t('From Open Food Facts: check the values against the package.') }}
+      <template v-if="offUnitNote"><br />{{ t(offUnitNote) }}</template>
     </p>
-    <p v-if="photoFilled" class="off-note" data-test="photo-note">From the label photo: check the values, then save.</p>
-    <p v-if="estimated.size" class="off-note" data-test="estimate-note">AI estimate from the name: check the values, then save.</p>
+    <p v-if="photoFilled" class="off-note" data-test="photo-note">{{ t('From the label photo: check the values, then save.') }}</p>
+    <p v-if="estimated.size" class="off-note" data-test="estimate-note">{{ t('AI estimate from the name: check the values, then save.') }}</p>
     <fieldset class="food-fields" :disabled="lockFood">
       <div class="field">
-        <label for="food-name">Name</label>
+        <label for="food-name">{{ t('Name') }}</label>
         <input id="food-name" v-model="draft.name" class="input" :class="{ invalid: err('name').length }" type="text" maxlength="200" data-test="food-name" />
-        <span v-if="notInOff('name')" class="muted small" data-test="off-missing-name">not in Open Food Facts</span>
-        <span v-for="m in err('name')" :key="m" class="field-error">{{ m }}</span>
+        <span v-if="notInOff('name')" class="muted small" data-test="off-missing-name">{{ t('not in Open Food Facts') }}</span>
+        <span v-for="m in err('name')" :key="m" class="field-error">{{ t(m) }}</span>
       </div>
 
       <div class="field">
-        <label for="manufacturer">Manufacturer (optional)</label>
+        <label for="manufacturer">{{ t('Manufacturer (optional)') }}</label>
         <div class="manufacturer-row">
           <ManufacturerPicker
             :key="pickerKey"
@@ -422,12 +423,12 @@ const NUTRIENTS = [
             @renamed="onManufacturerRenamed"
           />
         </div>
-        <span v-if="notInOff('manufacturer')" class="muted small" data-test="off-missing-manufacturer">not in Open Food Facts</span>
-        <span v-if="manufacturerUnresolved && !manufacturerBusy" class="muted small">Pick a manufacturer from the list, create it, or clear the field.</span>
+        <span v-if="notInOff('manufacturer')" class="muted small" data-test="off-missing-manufacturer">{{ t('not in Open Food Facts') }}</span>
+        <span v-if="manufacturerUnresolved && !manufacturerBusy" class="muted small">{{ t('Pick a manufacturer from the list, create it, or clear the field.') }}</span>
       </div>
 
       <div class="field">
-        <label for="food-barcode">Barcode (optional)</label>
+        <label for="food-barcode">{{ t('Barcode (optional)') }}</label>
         <div class="row barcode">
           <input
             id="food-barcode"
@@ -440,29 +441,25 @@ const NUTRIENTS = [
             maxlength="20"
             data-test="food-barcode"
           />
-          <BarcodeButton :disabled="lockFood" label="Scan the barcode into this field" @code="onScanned" @type="focusBarcode" />
+          <BarcodeButton :disabled="lockFood" :label="t('Scan the barcode into this field')" @code="onScanned" @type="focusBarcode" />
         </div>
-        <span v-for="m in err('barcode')" :key="m" class="field-error" data-test="food-barcode-error">{{ m }}</span>
+        <span v-for="m in err('barcode')" :key="m" class="field-error" data-test="food-barcode-error">{{ t(m) }}</span>
       </div>
 
       <div class="field">
-        <span class="label">Values are</span>
-        <span v-if="estimated.has('basis')" class="muted small" data-test="estimated-basis">AI estimate</span>
+        <span class="label">{{ t('Values are') }}</span>
+        <span v-if="estimated.has('basis')" class="muted small" data-test="estimated-basis">{{ t('AI estimate') }}</span>
         <div class="row basis">
           <div class="row" role="radiogroup">
-            <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'Per100g'" :class="{ active: draft.basis === 'Per100g' }" data-test="basis-per100g" @click="setBasis('Per100g')">
-              per 100 g
-            </button>
-            <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'PerPortion'" :class="{ active: draft.basis === 'PerPortion' }" data-test="basis-perportion" @click="setBasis('PerPortion')">
-              per portion
-            </button>
+            <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'Per100g'" :class="{ active: draft.basis === 'Per100g' }" data-test="basis-per100g" @click="setBasis('Per100g')"> {{ t('per 100 g') }} </button>
+            <button type="button" class="btn" role="radio" :aria-checked="draft.basis === 'PerPortion'" :class="{ active: draft.basis === 'PerPortion' }" data-test="basis-perportion" @click="setBasis('PerPortion')"> {{ t('per portion') }} </button>
           </div>
           <span v-if="recognitionEnabled" class="photo" data-test="photo-fill">
             <button
               type="button"
               class="btn btn-icon"
-              :aria-label="NAME_LABEL"
-              :title="NAME_LABEL"
+              :aria-label="t(NAME_LABEL)"
+              :title="t(NAME_LABEL)"
               :aria-pressed="nameReading"
               :disabled="photoBlocked || (!nameReading && (nameEmpty || !online))"
               data-test="name-estimate-button"
@@ -471,18 +468,18 @@ const NUTRIENTS = [
             <CameraButton :enabled="true" :label="PHOTO_LABEL" :disabled="photoBlocked || (!online && !photoReading)" @start="onPhotoStart" @photo="onPhoto" />
           </span>
         </div>
-        <span v-if="recognitionEnabled && !online" class="muted small" data-test="photo-offline">Reading a label photo needs a connection.</span>
-        <span v-else-if="recognitionEnabled && nameEmpty" class="muted small" data-test="name-empty">Enter the food name to estimate its values.</span>
-        <span v-if="photoReading" class="muted small" data-test="photo-reading">Reading the label… Tap the camera again to cancel.</span>
-        <span v-if="nameReading" class="muted small" data-test="name-reading">Estimating by name… Tap ✨ again to cancel.</span>
-        <span v-if="photoError" class="field-error" data-test="photo-error">{{ photoError }}</span>
-        <span v-if="nameError" class="field-error" data-test="name-error">{{ nameError }}</span>
-        <span v-for="m in err('basis')" :key="m" class="field-error">{{ m }}</span>
+        <span v-if="recognitionEnabled && !online" class="muted small" data-test="photo-offline">{{ t('Reading a label photo needs a connection.') }}</span>
+        <span v-else-if="recognitionEnabled && nameEmpty" class="muted small" data-test="name-empty">{{ t('Enter the food name to estimate its values.') }}</span>
+        <span v-if="photoReading" class="muted small" data-test="photo-reading">{{ t('Reading the label… Tap the camera again to cancel.') }}</span>
+        <span v-if="nameReading" class="muted small" data-test="name-reading">{{ t('Estimating by name… Tap ✨ again to cancel.') }}</span>
+        <span v-if="photoError" class="field-error" data-test="photo-error">{{ t(photoError) }}</span>
+        <span v-if="nameError" class="field-error" data-test="name-error">{{ t(nameError) }}</span>
+        <span v-for="m in err('basis')" :key="m" class="field-error">{{ t(m) }}</span>
       </div>
 
       <div class="grid-2">
         <div v-for="n in NUTRIENTS" :key="n.key" class="field">
-          <label :for="`food-${n.key}`">{{ n.label }}</label>
+          <label :for="`food-${n.key}`">{{ t(n.label) }}</label>
           <input
             :id="`food-${n.key}`"
             v-model="draft[n.key]"
@@ -493,42 +490,40 @@ const NUTRIENTS = [
             autocomplete="off"
             :data-test="`food-${n.key}`"
           />
-          <span v-if="n.key === 'kcal' && openFoodFacts?.kcalFromKj && !notInOff('kcal')" class="muted small" data-test="off-kcal-from-kj">worked out from kJ</span>
-          <span v-if="notInOff(n.key)" class="muted small" :data-test="`off-missing-${n.key}`">not in Open Food Facts</span>
-          <span v-if="estimated.has(n.key)" class="muted small" :data-test="`estimated-${n.key}`">AI estimate</span>
-          <span v-for="m in err(n.key)" :key="m" class="field-error">{{ m }}</span>
+          <span v-if="n.key === 'kcal' && openFoodFacts?.kcalFromKj && !notInOff('kcal')" class="muted small" data-test="off-kcal-from-kj">{{ t('worked out from kJ') }}</span>
+          <span v-if="notInOff(n.key)" class="muted small" :data-test="`off-missing-${n.key}`">{{ t('not in Open Food Facts') }}</span>
+          <span v-if="estimated.has(n.key)" class="muted small" :data-test="`estimated-${n.key}`">{{ t('AI estimate') }}</span>
+          <span v-for="m in err(n.key)" :key="m" class="field-error">{{ t(m) }}</span>
         </div>
       </div>
 
       <div class="field">
-        <label for="food-portion">Standard portion, g (optional)</label>
+        <label for="food-portion">{{ t('Standard portion, g (optional)') }}</label>
         <input id="food-portion" v-model="draft.standardPortionGrams" class="input" :class="{ invalid: err('standardPortionGrams').length }" type="text" inputmode="decimal" autocomplete="off" data-test="food-portion" />
-        <span v-if="estimated.has('portion')" class="muted small" data-test="estimated-portion">AI estimate</span>
-        <span v-for="m in err('standardPortionGrams')" :key="m" class="field-error">{{ m }}</span>
+        <span v-if="estimated.has('portion')" class="muted small" data-test="estimated-portion">{{ t('AI estimate') }}</span>
+        <span v-for="m in err('standardPortionGrams')" :key="m" class="field-error">{{ t(m) }}</span>
       </div>
 
       <label class="checkbox">
-        <input v-model="draft.isFavorite" type="checkbox" />
-        Favourite
-      </label>
+        <input v-model="draft.isFavorite" type="checkbox" /> {{ t('Favourite') }} </label>
 
       <div class="field portions">
-        <span class="label">Named portions</span>
+        <span class="label">{{ t('Named portions') }}</span>
         <div v-for="(portion, index) in draft.portions" :key="index" class="portion">
           <div class="row">
-            <input v-model="portion.name" class="input name" :class="{ invalid: err(`portions[${index}].name`).length }" type="text" maxlength="50" placeholder="Name, e.g. slice" :aria-label="`Portion ${index + 1} name`" />
-            <input v-model="portion.gramsText" class="input grams" :class="{ invalid: err(`portions[${index}].grams`).length }" type="text" inputmode="decimal" placeholder="g" :aria-label="`Portion ${index + 1} grams`" />
-            <button type="button" class="btn btn-icon btn-danger" :aria-label="`Remove portion ${index + 1}`" @click="removePortion(index)">✕</button>
+            <input v-model="portion.name" class="input name" :class="{ invalid: err(`portions[${index}].name`).length }" type="text" maxlength="50" :placeholder="t('Name, e.g. slice')" :aria-label="t('Portion {number} name', { number: index + 1 })" />
+            <input v-model="portion.gramsText" class="input grams" :class="{ invalid: err(`portions[${index}].grams`).length }" type="text" inputmode="decimal" :placeholder="t('g')" :aria-label="t('Portion {number} grams', { number: index + 1 })" />
+            <button type="button" class="btn btn-icon btn-danger" :aria-label="t('Remove portion {number}', { number: index + 1 })" @click="removePortion(index)">✕</button>
           </div>
-          <span v-for="m in [...err(`portions[${index}]`), ...err(`portions[${index}].name`), ...err(`portions[${index}].grams`), ...err(`portions[${index}].id`)]" :key="m" class="field-error">{{ m }}</span>
+          <span v-for="m in [...err(`portions[${index}]`), ...err(`portions[${index}].name`), ...err(`portions[${index}].grams`), ...err(`portions[${index}].id`)]" :key="m" class="field-error">{{ t(m) }}</span>
         </div>
-        <button type="button" class="btn btn-small" @click="addPortion">Add portion</button>
+        <button type="button" class="btn btn-small" @click="addPortion">{{ t('Add portion') }}</button>
       </div>
     </fieldset>
 
     <div v-if="mode === 'log'" class="field amount">
       <template v-if="portionOnly">
-        <span class="label">Amount eaten, portions</span>
+        <span class="label">{{ t('Amount eaten, portions') }}</span>
         <div class="row">
           <button
             v-for="f in FRACTIONS"
@@ -555,11 +550,11 @@ const NUTRIENTS = [
           data-test="food-amount"
           @input="onFractionInput(($event.target as HTMLInputElement).value)"
         />
-        <span class="muted small">{{ portionText }}</span>
+        <span class="muted small">{{ t(portionText) }}</span>
       </template>
 
       <template v-else>
-        <label for="food-amount">Amount eaten, g</label>
+        <label for="food-amount">{{ t('Amount eaten, g') }}</label>
         <input
           id="food-amount"
           :value="draft.standardPortion ? formatAmount(portionGramsValue ?? 0) : draft.amountGrams"
@@ -581,16 +576,14 @@ const NUTRIENTS = [
           :checked="draft.standardPortion"
           :disabled="busy"
           @change="onStandardPortionChange(($event.target as HTMLInputElement).checked)"
-        />
-        Standard portion
-      </label>
+        /> {{ t('Standard portion') }} </label>
 
-      <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ m }}</span>
+      <span v-for="m in [...err('grams'), ...err('portionFraction')]" :key="m" class="field-error">{{ t(m) }}</span>
     </div>
 
     <slot />
 
-    <button type="submit" class="btn btn-primary save" :disabled="saveDisabled" data-test="food-save">{{ saveLabel }}</button>
+    <button type="submit" class="btn btn-primary save" :disabled="saveDisabled" data-test="food-save">{{ t(saveLabel) }}</button>
   </form>
 </template>
 

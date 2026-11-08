@@ -1,5 +1,6 @@
 // Local-date helpers. Dates are yyyy-MM-dd in the user's local time zone; toISOString is
 // never used because it converts to UTC and gives the wrong day near midnight.
+import { localeTag, t } from '@/locale'
 
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
 
@@ -48,13 +49,13 @@ export function addDays(text: string, days: number): string {
 export function dateLabel(text: string, now: Date = new Date()): string {
   const today = todayLocal(now)
   if (text === today) {
-    return 'Today'
+    return t('Today')
   }
   if (text === addDays(today, -1)) {
-    return 'Yesterday'
+    return t('Yesterday')
   }
   if (text === addDays(today, 1)) {
-    return 'Tomorrow'
+    return t('Tomorrow')
   }
-  return parseDate(text).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+  return parseDate(text).toLocaleDateString(localeTag.value, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
 }

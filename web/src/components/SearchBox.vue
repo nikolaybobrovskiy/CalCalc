@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { onMounted, ref } from 'vue'
 
 const model = defineModel<string>({ required: true })
@@ -34,13 +35,13 @@ defineExpose({ focus })
       type="search"
       enterkeyhint="search"
       autocomplete="off"
-      :placeholder="placeholder ?? 'Search foods'"
-      aria-label="Search foods"
+      :placeholder="t(placeholder ?? 'Search foods')"
+      :aria-label="t('Search foods')"
       :disabled="disabled"
       data-test="search-input"
       @keydown.enter="emit('enter')"
     />
-    <button v-if="model && !disabled" type="button" class="btn btn-icon clear" aria-label="Clear search" @click="clear">✕</button>
+    <button v-if="model && !disabled" type="button" class="btn btn-icon clear" :aria-label="t('Clear search')" @click="clear">✕</button>
     <!-- Camera icon goes here in stage 2. -->
     <slot name="camera" />
   </div>

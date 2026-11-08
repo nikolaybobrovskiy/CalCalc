@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed } from 'vue'
 import type { ApiError } from '@/api/client'
 import type { SaveState } from '@/composables/useSave'
@@ -13,7 +14,7 @@ const text = computed(() => {
     case 'saved':
       return 'Saved on this device'
     case 'failed':
-      return props.error?.kind === 'validation' ? 'Not saved: check the highlighted fields.' : `Not saved: ${props.error?.message ?? 'error'}`
+      return props.error?.kind === 'validation' ? 'Not saved: check the highlighted fields.' : t('Not saved: {error}', { error: t(props.error?.message ?? 'error') })
     case 'uncertain':
       return props.error?.kind === 'unreachable'
         ? 'Server unreachable. Not sure it saved.'
@@ -31,8 +32,8 @@ const canRetry = computed(() => props.state === 'uncertain'
 <template>
   <div v-if="state !== 'idle'" class="save-status" :class="state" role="status" data-test="save-status">
     <span v-if="state === 'saving'" class="spinner" />
-    <span>{{ text }}</span>
-    <button v-if="canRetry" type="button" class="btn btn-small" @click="emit('retry')">Retry</button>
+    <span>{{ t(text) }}</span>
+    <button v-if="canRetry" type="button" class="btn btn-small" @click="emit('retry')">{{ t('Retry') }}</button>
   </div>
 </template>
 

@@ -9,6 +9,7 @@ import { ApiError } from '@/api/client'
 import { findManufacturerByName, searchFoods, SEARCH_LIMIT_MAX } from '@/data/repo'
 import { PhotoUnusableError } from './imageResize'
 import { emptyDraft, type FoodDraft } from './foodDraft'
+import { formatInputNumber } from './nutrition'
 
 export const CANDIDATE_LIMIT = 5
 
@@ -34,7 +35,7 @@ export async function matchProposal(proposal: RecognitionProposal): Promise<Reco
 
 /** The label's number as printed (not rounded for display), so the saved food keeps it. */
 function text(value: number | null): string {
-  return value == null ? '' : String(value)
+  return value == null ? '' : formatInputNumber(value)
 }
 
 /**

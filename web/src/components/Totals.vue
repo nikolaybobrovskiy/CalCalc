@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import type { NutritionValues } from '@/api/types'
 import { formatAmount } from '@/lib/nutrition'
 
@@ -6,23 +7,23 @@ defineProps<{ totals: NutritionValues | null }>()
 </script>
 
 <template>
-  <section class="totals" aria-label="Day totals">
+  <section class="totals" :aria-label="t('Day totals')">
     <div class="kcal">
       <span class="value" data-test="total-kcal">{{ totals ? formatAmount(totals.kcal) : '–' }}</span>
-      <span class="unit">kcal</span>
+      <span class="unit">{{ t('kcal') }}</span>
     </div>
     <dl class="macros">
       <div>
-        <dt>Protein</dt>
-        <dd data-test="total-protein">{{ totals ? formatAmount(totals.protein) : '–' }} g</dd>
+        <dt>{{ t('Protein') }}</dt>
+        <dd data-test="total-protein">{{ totals ? formatAmount(totals.protein) : '–' }} {{ t('g') }}</dd>
       </div>
       <div>
-        <dt>Fat</dt>
-        <dd data-test="total-fat">{{ totals ? formatAmount(totals.fat) : '–' }} g</dd>
+        <dt>{{ t('Fat') }}</dt>
+        <dd data-test="total-fat">{{ totals ? formatAmount(totals.fat) : '–' }} {{ t('g') }}</dd>
       </div>
       <div>
-        <dt>Carbs</dt>
-        <dd data-test="total-carbs">{{ totals ? formatAmount(totals.carbs) : '–' }} g</dd>
+        <dt>{{ t('Carbs') }}</dt>
+        <dd data-test="total-carbs">{{ totals ? formatAmount(totals.carbs) : '–' }} {{ t('g') }}</dd>
       </div>
     </dl>
   </section>

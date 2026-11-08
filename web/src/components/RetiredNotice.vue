@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 // Shown on a screen whose form was given up when the user left it. If that leave does not
 // finish (the next screen fails to load, or the navigation is cancelled), the old form stays
 // closed; reloading the page is the way to continue.
@@ -11,8 +12,8 @@ function reload(): void {
 
 <template>
   <p class="retired" role="status" data-test="retired-notice">
-    <span>{{ RETIRED_NOTICE }}</span>
-    <button type="button" class="btn btn-small" data-test="retired-reload" @click="reload">Reload</button>
+    <span>{{ t(RETIRED_NOTICE) }}</span>
+    <button type="button" class="btn btn-small" data-test="retired-reload" @click="reload">{{ t('Reload') }}</button>
   </p>
 </template>
 

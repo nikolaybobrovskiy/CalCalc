@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AuthUser } from '@/session'
 import ThemePicker from '@/components/ThemePicker.vue'
+import LanguagePicker from '@/components/LanguagePicker.vue'
 
 const props = defineProps<{ user: AuthUser | null; canAdmin: boolean }>()
 const emit = defineEmits<{ signOut: [] }>()
@@ -34,14 +36,15 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="app-menu" @focusout="onFocusout">
-    <button ref="trigger" type="button" class="menu-trigger" data-test="app-menu-trigger" aria-label="Open menu" aria-controls="app-menu-panel" :aria-expanded="open" @click="open = !open">
+    <button ref="trigger" type="button" class="menu-trigger" data-test="app-menu-trigger" :aria-label="t('Open menu')" aria-controls="app-menu-panel" :aria-expanded="open" @click="open = !open">
       <span aria-hidden="true" class="hamburger"><i></i><i></i><i></i></span>
     </button>
-    <section v-if="open" id="app-menu-panel" class="menu-panel" data-test="app-menu-panel" aria-label="Application menu">
+    <section v-if="open" id="app-menu-panel" class="menu-panel" data-test="app-menu-panel" :aria-label="t('Application menu')">
       <span v-if="user" class="username">{{ user.username }}</span>
       <ThemePicker />
-      <RouterLink v-if="user && canAdmin" to="/admin" class="btn" @click="close()">Users</RouterLink>
-      <button v-if="user" type="button" class="btn" data-test="app-menu-signout" @click="emit('signOut')">Sign out</button>
+      <LanguagePicker />
+      <RouterLink v-if="user && canAdmin" to="/admin" class="btn" @click="close()">{{ t('Users') }}</RouterLink>
+      <button v-if="user" type="button" class="btn" data-test="app-menu-signout" @click="emit('signOut')">{{ t('Sign out') }}</button>
     </section>
   </div>
 </template>

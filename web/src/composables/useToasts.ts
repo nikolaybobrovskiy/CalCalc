@@ -10,9 +10,9 @@ let nextId = 1
 
 /** The global toast area shown by App.vue. */
 export function useToasts() {
-  function show(message: string, durationMs = 4000): void {
+  function show(message: string | (() => string), durationMs = 4000): void {
     const id = nextId++
-    toasts.push({ id, message })
+    toasts.push({ id, get message() { return typeof message === 'function' ? message() : message } })
     setTimeout(() => dismiss(id), durationMs)
   }
 

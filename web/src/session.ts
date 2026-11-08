@@ -3,11 +3,12 @@ import { ApiError, request, setSessionFailureHandler } from '@/api/client'
 import { closeLocalDb, localAccountId, lockLocalAccount, selectLocalAccount } from '@/data/db'
 import { appSync } from '@/data/appSync'
 import { useToasts } from '@/composables/useToasts'
+import { newUuid } from '@/lib/uuid'
 export interface AuthUser { id: string; username: string; isAdmin: boolean; isEnabled: boolean; isLegacyOwner: boolean }
 const ACCOUNT_KEY = 'calcalc.account'
 const EVENT_KEY = 'calcalc.sessionEvent'
 // BroadcastChannel also delivers to other channel objects in this document.
-const sessionSender = crypto.randomUUID()
+const sessionSender = newUuid()
 function cachedAccount(): AuthUser | null {
   try {
     const value = JSON.parse(localStorage.getItem(ACCOUNT_KEY) ?? 'null') as AuthUser | null
@@ -105,7 +106,7 @@ export function installSessionEvents(): () => void {
   }
 }
 export function announceSessionChange(): void {
-  localStorage.setItem(EVENT_KEY, crypto.randomUUID())
+  localStorage.setItem(EVENT_KEY, newUuid())
   if (typeof BroadcastChannel !== 'undefined') {
     const channel = new BroadcastChannel('calcalc.session')
     channel.postMessage({ sender: sessionSender })

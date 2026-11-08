@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   FRAME_INTERVAL_MS,
@@ -248,20 +249,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="scanner" role="dialog" aria-modal="true" aria-label="Scan a barcode" data-test="barcode-scanner">
+  <div class="scanner" role="dialog" aria-modal="true" :aria-label="t('Scan a barcode')" data-test="barcode-scanner">
     <video ref="video" class="video" playsinline muted autoplay data-test="scanner-video" />
     <div v-if="view.kind === 'starting' || view.kind === 'scanning'" class="frame" aria-hidden="true" />
     <div class="panel">
-      <p v-if="view.kind === 'starting'" class="text">Starting the camera…</p>
-      <p v-else-if="view.kind === 'scanning'" class="text">{{ hint ? MESSAGES.hint : 'Point the camera at the barcode' }}</p>
-      <p v-else-if="view.kind === 'reading'" class="text" role="status">Reading the photo…</p>
-      <p v-else-if="view.kind === 'photo'" class="text">Take or pick a photo of the barcode.</p>
-      <p v-else class="text error" role="alert" data-test="scanner-error">{{ view.message }}</p>
+      <p v-if="view.kind === 'starting'" class="text">{{ t('Starting the camera…') }}</p>
+      <p v-else-if="view.kind === 'scanning'" class="text">{{ t(hint ? MESSAGES.hint : 'Point the camera at the barcode') }}</p>
+      <p v-else-if="view.kind === 'reading'" class="text" role="status">{{ t('Reading the photo…') }}</p>
+      <p v-else-if="view.kind === 'photo'" class="text">{{ t('Take or pick a photo of the barcode.') }}</p>
+      <p v-else class="text error" role="alert" data-test="scanner-error">{{ t(view.message) }}</p>
       <div class="actions">
-        <button v-if="(view.kind === 'error' && view.canRetry) || view.kind === 'photo'" type="button" class="btn" data-test="scanner-retry" @click="retry">Try again</button>
-        <button type="button" class="btn" data-test="scanner-photo" @click="usePhoto">Use a photo</button>
-        <button type="button" class="btn" data-test="scanner-type" @click="typeInstead">Type it instead</button>
-        <button type="button" class="btn" data-test="scanner-cancel" @click="cancel">Cancel</button>
+        <button v-if="(view.kind === 'error' && view.canRetry) || view.kind === 'photo'" type="button" class="btn" data-test="scanner-retry" @click="retry">{{ t('Try again') }}</button>
+        <button type="button" class="btn" data-test="scanner-photo" @click="usePhoto">{{ t('Use a photo') }}</button>
+        <button type="button" class="btn" data-test="scanner-type" @click="typeInstead">{{ t('Type it instead') }}</button>
+        <button type="button" class="btn" data-test="scanner-cancel" @click="cancel">{{ t('Cancel') }}</button>
       </div>
     </div>
     <input

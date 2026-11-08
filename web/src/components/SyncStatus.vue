@@ -6,6 +6,7 @@ export type SyncControl = Pick<SyncEngine, 'state' | 'syncNow' | 'discardRejecte
 </script>
 
 <script setup lang="ts">
+import { localeTag, t } from '@/locale'
 import { computed, ref } from 'vue'
 import { useRouter, type RouteLocationRaw } from 'vue-router'
 import { rejectedMessage, type RejectedChange } from '@/data/sync'
@@ -22,7 +23,7 @@ const status = computed(() => syncStatus(props.engine.state))
 
 const lastSynced = computed(() => {
   const at = props.engine.state.lastSyncedAt
-  return at ? new Date(at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null
+  return at ? new Date(at).toLocaleString(localeTag.value, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null
 })
 
 function tap(): void {
@@ -73,33 +74,31 @@ async function discard(change: RejectedChange): Promise<void> {
       class="status"
       :class="status.kind"
       :aria-expanded="open"
-      :title="status.tap === 'details' ? 'Sync details' : 'Tap to sync now'"
+      :title="t(status.tap === 'details' ? 'Sync details' : 'Tap to sync now')"
       data-test="sync-status"
       @click="tap"
     >
-      <span class="dot" aria-hidden="true" /><span>{{ status.label }}</span>
+      <span class="dot" aria-hidden="true" /><span>{{ t(status.label) }}</span>
     </button>
 
-    <div v-if="open" class="panel" role="dialog" aria-label="Sync" data-test="sync-panel">
-      <p class="line">{{ status.label }}</p>
-      <p class="muted line">{{ lastSynced ? `Last synced ${lastSynced}` : 'Not synced yet' }}</p>
-      <p v-if="engine.state.lastError" class="error-text line" data-test="sync-last-error">Last error: {{ engine.state.lastError }}</p>
-      <p v-if="!engine.state.online" class="muted line">Changes are saved on this device and sent when the connection is back.</p>
+    <div v-if="open" class="panel" role="dialog" :aria-label="t('Sync')" data-test="sync-panel">
+      <p class="line">{{ t(status.label) }}</p>
+      <p class="muted line">{{ lastSynced ? t('Last synced {time}', { time: lastSynced }) : t('Not synced yet') }}</p>
+      <p v-if="engine.state.lastError" class="error-text line" data-test="sync-last-error">{{ t('Last error:') }} {{ t(engine.state.lastError) }}</p>
+      <p v-if="!engine.state.online" class="muted line">{{ t('Changes are saved on this device and sent when the connection is back.') }}</p>
 
       <ul v-if="engine.state.rejected.length > 0" class="rejected-list">
         <li v-for="change in engine.state.rejected" :key="change.opId" class="rejected-row" data-test="rejected-change">
-          <span data-test="rejected-text">{{ rejectedMessage(change) }}</span>
+          <span data-test="rejected-text">{{ rejectedMessage(change, t) }}</span>
           <span class="row actions">
-            <button v-if="fixOf(change)" type="button" class="btn btn-small" data-test="rejected-fix" @click="fix(change)">Fix</button>
+            <button v-if="fixOf(change)" type="button" class="btn btn-small" data-test="rejected-fix" @click="fix(change)">{{ t('Fix') }}</button>
             <button
               type="button"
               class="btn btn-small btn-danger"
               :disabled="discarding === change.opId"
               data-test="rejected-discard"
               @click="discard(change)"
-            >
-              Discard
-            </button>
+            > {{ t('Discard') }} </button>
           </span>
         </li>
       </ul>
@@ -112,9 +111,9 @@ async function discard(change: RejectedChange): Promise<void> {
           data-test="sync-now"
           @click="engine.syncNow()"
         >
-          Sync now
+          {{ t('Sync now') }}
         </button>
-        <button type="button" class="btn btn-small" @click="open = false">Close</button>
+        <button type="button" class="btn btn-small" @click="open = false">{{ t('Close') }}</button>
       </div>
     </div>
   </div>

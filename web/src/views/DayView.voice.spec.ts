@@ -9,6 +9,7 @@ import { ApiError } from '@/api/client'
 import type { DayView as Day, EntryTextView, HealthView } from '@/api/types'
 import { SYNC_FAILED_NOTE, VOICE_OFFLINE } from '@/composables/useVoiceEntry'
 import { localAccountId, selectLocalAccount } from '@/data/db'
+import { setLocale } from '@/locale'
 import DayView from './DayView.vue'
 
 const api = vi.hoisted(() => ({ getHealth: vi.fn(), entryText: vi.fn() }))
@@ -109,6 +110,7 @@ async function say(text: string): Promise<void> {
 }
 
 beforeEach(() => {
+  setLocale('en')
   FakeRecognition.instances = []
   vi.stubGlobal('webkitSpeechRecognition', FakeRecognition)
   setOnline(true)
@@ -124,6 +126,7 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount()
+  setLocale('en')
   vi.unstubAllGlobals()
 })
 
@@ -165,12 +168,12 @@ describe('voice entry button', () => {
 })
 
 describe('recording', () => {
-  it('records in Russian and shows the interim and final text live', async () => {
+  it('records in the selected language and shows the interim and final text live', async () => {
     await open()
     await button().trigger('click')
 
     expect(recognition().start).toHaveBeenCalledOnce()
-    expect(recognition().lang).toBe('ru-RU')
+    expect(recognition().lang).toBe('en-US')
     expect(recognition().interimResults).toBe(true)
 
     recognition().result({ text: 'творог', final: false })
@@ -189,6 +192,13 @@ describe('recording', () => {
 
     const text = wrapper.find('[data-test="voice-text"]').element as HTMLTextAreaElement
     expect(text.value).toBe('творог 200 грамм и стакан кефира')
+  })
+
+  it('uses Russian for a recording started after switching the app language', async () => {
+    await open()
+    setLocale('ru')
+    await button().trigger('click')
+    expect(recognition().lang).toBe('ru-RU')
   })
 
   it('says so when the microphone is not allowed', async () => {

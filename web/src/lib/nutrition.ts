@@ -7,6 +7,7 @@
 // totals from the rounded snapshot and grams. Each step rounds to 1 decimal, halves away
 // from zero.
 import type { FoodSearchItem, NutritionValues } from '@/api/types'
+import { locale } from '@/locale'
 
 /**
  * Rounds to a whole number, halves away from zero. The value is first cut to 6 decimals so
@@ -93,7 +94,8 @@ export function scaleTotals(stored: NutritionValues, storedGrams: number, newGra
 
 /** Formats a fraction with up to 3 decimals, without trailing zeros (0.25 stays 0.25). */
 export function formatFraction(value: number): string {
-  return String(Number(value.toFixed(3)))
+  const text = String(Number(value.toFixed(3)))
+  return locale.value === 'ru' ? text.replace('.', ',') : text
 }
 
 /** An amount in portions as text: "1 portion", "1/2 portion", "1 1/2 portion", "2.5 portions". */
@@ -110,13 +112,17 @@ export function portionLabel(fraction: number): string {
 /** Formats a value with at most 1 decimal, without a trailing ".0". */
 export function formatAmount(value: number): string {
   const r = round(value)
-  return Number.isInteger(r) ? String(r) : r.toFixed(1)
+  const text = Number.isInteger(r) ? String(r) : r.toFixed(1)
+  return locale.value === 'ru' ? text.replace('.', ',') : text
 }
 
-/**
- * Parses a number typed by the user; a comma works as the decimal separator.
- * Returns null for an empty field and NaN for text that is not a number.
- */
+/** Localizes an imported input value without rounding away source precision. */
+export function formatInputNumber(value: number): string {
+  const text = String(value)
+  return locale.value === 'ru' ? text.replace('.', ',') : text
+}
+
+/** Parses user input with either decimal separator; blank is null and invalid text is NaN. */
 export function parseNumber(text: string | number | null | undefined): number | null {
   if (text == null) {
     return null

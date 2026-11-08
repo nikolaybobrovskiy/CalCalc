@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, ref } from 'vue'
 import { addDays, dateLabel, isValidDate, todayLocal } from '@/lib/date'
 
@@ -36,14 +37,14 @@ function onPicked(event: Event): void {
 
 <template>
   <div class="date-switcher">
-    <button type="button" class="btn btn-icon" aria-label="Previous day" @click="emit('change', addDays(date, -1))">←</button>
+    <button type="button" class="btn btn-icon" :aria-label="t('Previous day')" @click="emit('change', addDays(date, -1))">←</button>
     <button type="button" class="label btn btn-icon" data-test="date-label" @click="openPicker">
       {{ dateLabel(date) }}
       <span v-if="dateLabel(date) !== date" class="muted small">{{ date }}</span>
     </button>
-    <input ref="picker" class="native-picker" type="date" :value="date" aria-label="Pick a date" @change="onPicked" />
-    <button v-if="!isToday" type="button" class="btn btn-small" @click="emit('change', todayLocal())">Today</button>
-    <button type="button" class="btn btn-icon" aria-label="Next day" @click="emit('change', addDays(date, 1))">→</button>
+    <input ref="picker" class="native-picker" type="date" :value="date" :aria-label="t('Pick a date')" @change="onPicked" />
+    <button v-if="!isToday" type="button" class="btn btn-small" @click="emit('change', todayLocal())">{{ t('Today') }}</button>
+    <button type="button" class="btn btn-icon" :aria-label="t('Next day')" @click="emit('change', addDays(date, 1))">→</button>
   </div>
 </template>
 

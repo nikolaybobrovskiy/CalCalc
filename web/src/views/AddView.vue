@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SearchBox from '@/components/SearchBox.vue'
@@ -604,12 +605,12 @@ function backToSearch(): void {
     return
   }
   // The voice list is dropped as a whole: nothing from it was saved.
-  if (mode.value === 'voice' && voiceList.value.length > 0 && !window.confirm('Discard the foods from your voice entry?')) {
+  if (mode.value === 'voice' && voiceList.value.length > 0 && !window.confirm(t('Discard the foods from your voice entry?'))) {
     return
   }
   // Leaving drops this form and its entry id; a later save of the same food would get a new id.
   const question = leaveWarning(saver.value.state.value)
-  if (question !== null && !window.confirm(question)) {
+  if (question !== null && !window.confirm(t(question))) {
     return
   }
   // The user chose to leave, so the attempt stops here instead of acting on the search screen.
@@ -734,18 +735,18 @@ function retry(): void {
 <template>
   <main class="page">
     <header class="page-header">
-      <button v-if="picking !== null" type="button" class="btn btn-icon" aria-label="Back to the voice list" :disabled="retired" @click="stopPick">←</button>
-      <button v-else-if="mode !== 'search'" type="button" class="btn btn-icon" aria-label="Back to search" :disabled="retired || voiceSaving" @click="backToSearch">←</button>
-      <RouterLink v-else class="btn btn-icon" aria-label="Back to the day" :to="date === todayLocal() ? { name: 'today' } : { name: 'day', params: { date } }">←</RouterLink>
-      <h1>Add · {{ dateLabel(date) }}</h1>
+      <button v-if="picking !== null" type="button" class="btn btn-icon" :aria-label="t('Back to the voice list')" :disabled="retired" @click="stopPick">←</button>
+      <button v-else-if="mode !== 'search'" type="button" class="btn btn-icon" :aria-label="t('Back to search')" :disabled="retired || voiceSaving" @click="backToSearch">←</button>
+      <RouterLink v-else class="btn btn-icon" :aria-label="t('Back to the day')" :to="date === todayLocal() ? { name: 'today' } : { name: 'day', params: { date } }">←</RouterLink>
+      <h1>{{ t('Add ·') }} {{ dateLabel(date) }}</h1>
     </header>
 
     <RetiredNotice v-if="retired" />
 
     <template v-if="mode === 'search'">
       <p v-if="picking !== null" class="muted" data-test="voice-picking">
-        Choose the food for “{{ voiceList[picking]?.spokenName }}”.
-        <button type="button" class="btn btn-small" :disabled="retired" data-test="voice-pick-cancel" @click="stopPick">Back to the list</button>
+        {{ t('Choose the food for “{name}”.', { name: voiceList[picking]?.spokenName ?? '' }) }}
+        <button type="button" class="btn btn-small" :disabled="retired" data-test="voice-pick-cancel" @click="stopPick">{{ t('Back to the list') }}</button>
       </p>
       <SearchBox ref="searchBox" v-model="query" autofocus :disabled="retired" @enter="onSearchEnter">
         <template v-if="picking === null" #camera>
@@ -774,8 +775,8 @@ function retry(): void {
       />
       <template v-else>
         <p v-if="searchError" class="error-text">
-          {{ searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message }}
-          <button type="button" class="btn btn-small" :disabled="retired" @click="refresh">Retry</button>
+          {{ t(searchError.kind === 'unreachable' ? 'Server unreachable.' : searchError.message) }}
+          <button type="button" class="btn btn-small" :disabled="retired" @click="refresh">{{ t('Retry') }}</button>
         </p>
         <FoodResultList
           :items="results"
@@ -789,19 +790,17 @@ function retry(): void {
           @lookup="lookUp"
           @create-with-barcode="createWithBarcode"
         />
-        <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted">
-          No foods yet. Type a name to create one.
-        </p>
+        <p v-if="!query && !loading && results.length === 0 && resultsQuery !== null" class="muted"> {{ t('No foods yet. Type a name to create one.') }} </p>
       </template>
     </template>
 
     <template v-else-if="mode === 'amount' && selected">
-      <p v-if="voiceAmount" class="muted" data-test="voice-note">From your voice: check the amount, then save.</p>
-      <p v-if="voiceAmount && voiceMl" class="muted" data-test="voice-ml">ml counted as g</p>
+      <p v-if="voiceAmount" class="muted" data-test="voice-note">{{ t('From your voice: check the amount, then save.') }}</p>
+      <p v-if="voiceAmount && voiceMl" class="muted" data-test="voice-ml">{{ t('ml counted as g') }}</p>
       <AmountPanel v-model="amount" :food="selected" :busy="busy" :errors="amountErrors" @save="saveAmount">
         <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="retry" />
       </AmountPanel>
-      <RouterLink class="btn btn-small" :to="{ name: 'food', params: { id: selected.id } }">Edit food</RouterLink>
+      <RouterLink class="btn btn-small" :to="{ name: 'food', params: { id: selected.id } }">{{ t('Edit food') }}</RouterLink>
     </template>
 
     <VoiceEntryList
@@ -826,7 +825,7 @@ function retry(): void {
         :errors="formErrors"
         :busy="busy"
         :lock-food="busy"
-        save-label="Save food and entry"
+        :save-label="t('Save food and entry')"
         @blocked="formBlocked = $event"
         @photo-filled="draftOpenFoodFacts = null"
         @save="saveNewFood"

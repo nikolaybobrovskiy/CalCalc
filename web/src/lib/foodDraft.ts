@@ -1,6 +1,6 @@
 // The food form's editable state (text as typed) and its conversion to a FoodInput body.
 import type { FoodInput, FoodSource, FoodView, ManufacturerView, NutritionBasis, OpenFoodFactsLookup } from '@/api/types'
-import { formatAmount, parseNumber } from './nutrition'
+import { formatAmount, formatInputNumber, parseNumber } from './nutrition'
 
 export interface PortionDraft {
   id: string | null
@@ -112,7 +112,7 @@ export function draftToInput(draft: FoodDraft): { input: FoodInput; errors: Reco
 
 /** The value as Open Food Facts gave it (already rounded to 1 decimal by the server). */
 function offText(value: number | null): string {
-  return value == null ? '' : String(value)
+  return value == null ? '' : formatInputNumber(value)
 }
 
 /**

@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { addDays, formatDate, isValidDate, todayLocal } from './date'
+import { afterEach, describe, expect, it } from 'vitest'
+import { setLocale } from '@/locale'
+import { addDays, dateLabel, formatDate, isValidDate, parseDate, todayLocal } from './date'
+
+afterEach(() => setLocale('en'))
 
 describe('date', () => {
   it('uses the local day just before midnight, not the UTC day', () => {
@@ -26,5 +29,17 @@ describe('date', () => {
     expect(isValidDate('2026-11-01')).toBe(true)
     expect(isValidDate('2026-02-30')).toBe(false)
     expect(isValidDate('1.11.2026')).toBe(false)
+  })
+
+  it('uses the selected language for relative and calendar dates without changing date identifiers', () => {
+    const now = new Date(2026, 10, 8, 12)
+    setLocale('ru')
+    expect(dateLabel('2026-11-08', now)).toBe('Сегодня')
+    expect(dateLabel('2026-11-07', now)).toBe('Вчера')
+    expect(dateLabel('2026-11-09', now)).toBe('Завтра')
+    expect(dateLabel('2026-11-03', now)).toBe(parseDate('2026-11-03').toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))
+    expect(formatDate(now)).toBe('2026-11-08')
+    setLocale('en')
+    expect(dateLabel('2026-11-08', now)).toBe('Today')
   })
 })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import type { FoodSearchItem, RecognitionProposal } from '@/api/types'
 import { formatAmount } from '@/lib/nutrition'
 
@@ -15,9 +16,12 @@ const emit = defineEmits<{ select: [item: FoodSearchItem]; create: []; cancel: [
 
 function labelValues(p: RecognitionProposal): string {
   const basis = p.basis === 'PerPortion'
-    ? `per portion${p.portionGrams != null ? ` ${formatAmount(p.portionGrams)} g` : ''}`
-    : 'per 100 g'
-  return `${formatAmount(p.kcal ?? 0)} kcal · P ${formatAmount(p.protein ?? 0)} · F ${formatAmount(p.fat ?? 0)} · C ${formatAmount(p.carbs ?? 0)} ${basis}`
+    ? (p.portionGrams != null ? t('per portion {grams} g', { grams: formatAmount(p.portionGrams) }) : t('per portion'))
+    : t('per 100 g')
+  return t('{kcal} kcal · P {protein} · F {fat} · C {carbs} {basis}', {
+    kcal: formatAmount(p.kcal ?? 0), protein: formatAmount(p.protein ?? 0),
+    fat: formatAmount(p.fat ?? 0), carbs: formatAmount(p.carbs ?? 0), basis,
+  })
 }
 </script>
 
@@ -25,31 +29,31 @@ function labelValues(p: RecognitionProposal): string {
   <section class="recognition" data-test="recognition">
     <p v-if="state.kind === 'recognizing'" class="row" role="status">
       <span class="spinner" aria-hidden="true" />
-      <span>Reading the label…</span>
-      <button type="button" class="btn btn-small" data-test="recognition-cancel" @click="emit('cancel')">Cancel</button>
+      <span>{{ t('Reading the label…') }}</span>
+      <button type="button" class="btn btn-small" data-test="recognition-cancel" @click="emit('cancel')">{{ t('Cancel') }}</button>
     </p>
 
     <template v-else-if="state.kind === 'result'">
       <p class="label">
         <strong>{{ state.proposal.name }}</strong><span v-if="state.proposal.manufacturer" class="muted"> · {{ state.proposal.manufacturer }}</span><br />
-        <span class="muted small">{{ labelValues(state.proposal) }}</span>
+        <span class="muted small">{{ t(labelValues(state.proposal)) }}</span>
       </p>
       <ul class="options">
         <li v-for="item in state.candidates" :key="item.id">
           <button type="button" class="option" :disabled="disabled" data-test="recognition-match" @click="emit('select', item)">
-            Match: {{ item.name }}<span v-if="item.manufacturerName"> · {{ item.manufacturerName }}</span>
+            {{ t('Match:') }} {{ item.name }}<span v-if="item.manufacturerName"> · {{ item.manufacturerName }}</span>
           </button>
         </li>
         <li>
-          <button type="button" class="option create" :disabled="disabled" data-test="recognition-create" @click="emit('create')">Create new from label</button>
+          <button type="button" class="option create" :disabled="disabled" data-test="recognition-create" @click="emit('create')">{{ t('Create new from label') }}</button>
         </li>
       </ul>
-      <button type="button" class="btn btn-small" data-test="recognition-type" @click="emit('typeInstead')">Type it instead</button>
+      <button type="button" class="btn btn-small" data-test="recognition-type" @click="emit('typeInstead')">{{ t('Type it instead') }}</button>
     </template>
 
     <div v-else class="row" role="alert">
-      <span class="error-text" data-test="recognition-error">{{ state.message }}</span>
-      <button type="button" class="btn btn-small" data-test="recognition-type" @click="emit('typeInstead')">Type it instead</button>
+      <span class="error-text" data-test="recognition-error">{{ t(state.message) }}</span>
+      <button type="button" class="btn btn-small" data-test="recognition-type" @click="emit('typeInstead')">{{ t('Type it instead') }}</button>
     </div>
   </section>
 </template>

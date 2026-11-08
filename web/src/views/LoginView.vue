@@ -1,15 +1,16 @@
 <script setup lang="ts">
+import { t } from '@/locale'
 import { ref } from 'vue'
 import { ApiError, request } from '@/api/client'
 import { announceSessionChange, session, type AuthUser } from '@/session'
 const username = ref('')
 const password = ref('')
 const busy = ref(false)
-const error = ref('')
+const error = ref<string[]>([])
 async function login(): Promise<void> {
   if (busy.value) return
   busy.value = true
-  error.value = ''
+  error.value = []
   try {
     announceSessionChange()
     await request<AuthUser>('POST', '/api/auth/login', { username: username.value, password: password.value })
@@ -17,21 +18,21 @@ async function login(): Promise<void> {
     announceSessionChange()
     await session.invalidate()
   } catch (cause) {
-    error.value = cause instanceof ApiError ? [...Object.values(cause.fieldErrors).flat(), cause.message].join(' ') : 'Sign in failed. Please try again.'
+    error.value = cause instanceof ApiError ? [...Object.values(cause.fieldErrors).flat(), cause.message] : ['Sign in failed. Please try again.']
   } finally { busy.value = false }
 }
 </script>
 <template>
   <main class="page">
-    <h1>Sign in to CalCalc</h1>
-    <p>Use the account provided by your administrator.</p>
-    <p v-if="error || session.state.error" role="alert" class="error">{{ error || session.state.error }}</p>
+    <h1>{{ t('Sign in to CalCalc') }}</h1>
+    <p>{{ t('Use the account provided by your administrator.') }}</p>
+    <p v-if="error.length || session.state.error" role="alert" class="error">{{ error.length ? error.map(message => t(message)).join(' ') : t(session.state.error || '') }}</p>
     <form class="auth-form" @submit.prevent="login">
-      <label for="login-username">Username</label>
+      <label for="login-username">{{ t('Username') }}</label>
       <input id="login-username" v-model="username" name="username" autocomplete="username" required :disabled="busy">
-      <label for="login-password">Password</label>
+      <label for="login-password">{{ t('Password') }}</label>
       <input id="login-password" v-model="password" name="password" type="password" autocomplete="current-password" required maxlength="128" :disabled="busy">
-      <button class="btn btn-primary" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
+      <button class="btn btn-primary" :disabled="busy">{{ t(busy ? 'Signing in…' : 'Sign in') }}</button>
     </form>
   </main>
 </template>
