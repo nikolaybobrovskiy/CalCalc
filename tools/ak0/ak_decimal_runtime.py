@@ -24,7 +24,7 @@ def _load_bytes() -> bytes:
 
 def rust_source() -> str:
     """Return the self-contained safe Rust `pub mod decimal96 { ... }` module."""
-    return _load_bytes().decode("utf-8")
+    return _load_bytes().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def rust_source_sha256() -> str:
