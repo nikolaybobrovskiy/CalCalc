@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/CalCalc.Core/CalCalc.Core.csproj" />
     <Project Path="src/CalCalc.Server/CalCalc.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/CalCalc.Core.Tests/CalCalc.Core.Tests.csproj" />
     <Project Path="tests/CalCalc.Server.Tests/CalCalc.Server.Tests.csproj" />
   </Folder>
 </Solution>

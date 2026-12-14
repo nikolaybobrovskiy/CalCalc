@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Ak0Bundle>obj/ak0/bundle</Ak0Bundle>
+  </PropertyGroup>
+
+  <!-- Discover the revision-specific DLL only after export, including on a clean build. -->
+  <Target Name="BuildAk0Core" BeforeTargets="AssignTargetPaths;BeforeCompile">
+    <Exec Command="python -B &quot;../../tools/ak0/build_core.py&quot;" />
+    <ItemGroup>
+      <Compile Include="$(Ak0Bundle)/CalCalcCore.g.cs" />
+      <_Ak0Library Include="$(Ak0Bundle)/ak0_CalCalcCore_*.dll" />
+      <Content Include="@(_Ak0Library)"
+               TargetPath="%(_Ak0Library.Filename)%(_Ak0Library.Extension)"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

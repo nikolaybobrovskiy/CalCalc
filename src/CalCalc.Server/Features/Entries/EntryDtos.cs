@@ -1,6 +1,7 @@
 using CalCalc.Server.Data.Entities;
 using CalCalc.Server.Features.Foods;
 using CalCalc.Server.Infrastructure;
+using AK0.CalCalcCore;
 
 namespace CalCalc.Server.Features.Entries;
 
@@ -33,8 +34,7 @@ public sealed record EntryCreate(
             errors.Add("date", "Required.");
         }
 
-        var sources = (FoodId is null ? 0 : 1) + (NewFood is null ? 0 : 1) + (Quick is null ? 0 : 1);
-        if (sources != 1)
+        if (!Kernel.ValidateEntrySources(FoodId is not null, NewFood is not null, Quick is not null))
         {
             errors.Add("foodId", "Send exactly one of foodId, newFood and quick.");
         }
@@ -44,7 +44,7 @@ public sealed record EntryCreate(
         if (Quick is { } quick)
         {
             quick.Validate(errors, "quick.");
-            if (Grams is not null || PortionFraction is not null)
+            if (Kernel.ValidateEntryAmountPresence(Grams is not null, PortionFraction is not null, true, true) == 1)
             {
                 errors.Add("grams", "A quick entry has no grams or portion fraction.");
             }
@@ -95,13 +95,15 @@ public sealed record QuickInput(decimal? Kcal, decimal? Protein, decimal? Fat, d
         {
             errors.Add(prefix + "kcal", "Required.");
         }
-        else if (kcal <= 0 || kcal > MaxKcal)
-        {
-            errors.Add(prefix + "kcal", $"Must be more than 0 and at most {MaxKcal}.");
-        }
         else
         {
-            InputRules.OneDecimal(errors, prefix + "kcal", kcal);
+            switch (Kernel.ValidateQuickKcal(kcal))
+            {
+                case 0: break;
+                case 1: errors.Add(prefix + "kcal", $"Must be more than 0 and at most {MaxKcal}."); break;
+                case 2: errors.Add(prefix + "kcal", "At most 1 decimal place."); break;
+                default: throw new InvalidOperationException("Unexpected quick kcal validation code.");
+            }
         }
 
         Macro(errors, prefix + "protein", Protein);
@@ -124,17 +126,13 @@ public sealed record QuickInput(decimal? Kcal, decimal? Protein, decimal? Fat, d
             return;
         }
 
-        if (v < 0)
+        switch (Kernel.ValidateQuickMacro(v))
         {
-            errors.Add(key, "Must not be negative.");
-        }
-        else if (v > MaxMacro)
-        {
-            errors.Add(key, $"At most {MaxMacro}.");
-        }
-        else
-        {
-            InputRules.OneDecimal(errors, key, v);
+            case 0: break;
+            case 1: errors.Add(key, "Must not be negative."); break;
+            case 2: errors.Add(key, $"At most {MaxMacro}."); break;
+            case 3: errors.Add(key, "At most 1 decimal place."); break;
+            default: throw new InvalidOperationException("Unexpected quick macro validation code.");
         }
     }
 }
@@ -207,16 +205,12 @@ internal static class EntryAmount
     /// <summary>Amount rules: grams 0 &lt; g ≤ 5000 with 1 decimal, fraction 0 &lt; f ≤ 10. Errors go on <c>grams</c> when the count is wrong.</summary>
     public static void Validate(ValidationErrors errors, decimal? grams, decimal? fraction, bool exactlyOne)
     {
-        if (grams is not null && fraction is not null)
+        switch (Kernel.ValidateEntryAmountPresence(grams is not null, fraction is not null, false, exactlyOne))
         {
-            errors.Add("grams", "Send only one of grams and portionFraction.");
-            return;
-        }
-
-        if (exactlyOne && grams is null && fraction is null)
-        {
-            errors.Add("grams", "Send one of grams and portionFraction.");
-            return;
+            case 0: break;
+            case 2: errors.Add("grams", "Send only one of grams and portionFraction."); return;
+            case 3: errors.Add("grams", "Send one of grams and portionFraction."); return;
+            default: throw new InvalidOperationException("Unexpected entry amount presence code.");
         }
 
         if (grams is { } g)

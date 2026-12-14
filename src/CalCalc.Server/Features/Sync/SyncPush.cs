@@ -1,4 +1,7 @@
 using System.Text.Json;
+using Kernel = AK0.CalCalcCore.Kernel;
+using Status = AK0.CalCalcCore.Status;
+using CoreValues = AK0.CalCalcCore.NutritionValues;
 using CalCalc.Server.Data;
 using CalCalc.Server.Data.Entities;
 using CalCalc.Server.Domain;
@@ -147,7 +150,7 @@ public static class SyncPush
     /// time with a later arrival.
     /// </summary>
     private static bool StoredWins(DateTime storedEditedAt, DateTime storedArrivedAt, DateTime editedAt, DateTime arrivedAt) =>
-        storedEditedAt > editedAt || (storedEditedAt == editedAt && storedArrivedAt > arrivedAt);
+        Kernel.StoredWins(storedEditedAt.Ticks, storedArrivedAt.Ticks, editedAt.Ticks, arrivedAt.Ticks);
 
     /// <summary>The state of one push: its operations and results, merged manufacturer uids and the database.</summary>
     private sealed class Batch(CalCalcDbContext db, JsonSerializerOptions options, PushOp?[] ops, PushResult?[] results)
@@ -227,7 +230,7 @@ public static class SyncPush
 
             var arrivedAt = DateTime.UtcNow;
             var sent = op.EditedAt!.Value.UtcDateTime;
-            var editedAt = sent > arrivedAt ? arrivedAt : sent;
+            var editedAt = new DateTime(Kernel.ClampEditTime(sent.Ticks, arrivedAt.Ticks), DateTimeKind.Utc);
 
             var result = op.Type switch
             {
@@ -375,7 +378,7 @@ public static class SyncPush
                 {
                     // Never older than the archive it undoes, so a repeated push of that archive loses.
                     sameName.IsArchived = false;
-                    sameName.EditedAt = editedAt > sameName.EditedAt ? editedAt : sameName.EditedAt;
+                    sameName.EditedAt = new DateTime(Kernel.UnarchiveEditTime(editedAt.Ticks, sameName.EditedAt.Ticks), DateTimeKind.Utc);
                     sameName.ArrivedAt = arrivedAt;
                 }
 
@@ -498,12 +501,14 @@ public static class SyncPush
             var id = state.Id!.Value;
             if (await db.IsForeignEntryAsync(id, cancellationToken)) return Rejected(opId, "entryId", "Entry id is unavailable.");
             var existing = await db.Entries.IgnoreQueryFilters(["Deleted"]).SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
-            if (existing?.DeletedAt is not null)
+            var decision = Kernel.ResolveEntrySync(existing is not null, existing?.DeletedAt is not null,
+                existing?.EditedAt.Ticks ?? 0L, existing?.ArrivedAt.Ticks ?? 0L, editedAt.Ticks, arrivedAt.Ticks);
+            if (decision == 1)
             {
                 return new PushResult(opId, SyncOpStatus.Deleted, null, null);
             }
 
-            if (existing is not null && StoredWins(existing.EditedAt, existing.ArrivedAt, editedAt, arrivedAt))
+            if (decision == 2)
             {
                 return new PushResult(opId, SyncOpStatus.Superseded, null, null);
             }
@@ -687,17 +692,17 @@ public static class SyncPush
                 return null;
             }
 
-            try
-            {
-                return state.Grams is { } g
-                    ? Nutrition.ForEntry(ToValues(Per100g(state)), g)
-                    : Nutrition.ForPortionFraction(ToValues(PerPortion(state)), state.PortionFraction!.Value);
-            }
-            catch (OverflowException)
+            CoreValues result = default;
+            var status = state.Grams is { } g
+                ? Kernel.TryForEntry(Nutrition.ToCore(ToValues(Per100g(state))), g, ref result)
+                : Kernel.TryForPortionFraction(Nutrition.ToCore(ToValues(PerPortion(state))), state.PortionFraction!.Value, ref result);
+            if (status == Status.DecimalOverflow)
             {
                 errors.Add(state.Grams is null ? "entry.kcalPerPortion" : "entry.kcalPer100g", "The values are too large.");
                 return null;
             }
+            if (status != Status.Ok) throw new InvalidOperationException($"Native AK0 kernel failed: {status}.");
+            return Nutrition.FromCore(result);
         }
 
         private static readonly string[] SnapshotNames = ["kcal", "protein", "fat", "carbs"];
@@ -715,23 +720,13 @@ public static class SyncPush
                 return;
             }
 
-            if (values[0] > InputRules.MaxKcalPer100g)
+            var limits = Kernel.CheckPer100gLimits(Nutrition.ToCore(ToValues(values)), false, 0m);
+            if (limits.KcalOver)
             {
                 errors.Add("entry.kcalPer100g", $"At most {InputRules.MaxKcalPer100g} kcal per 100 g.");
             }
 
-            bool macrosOver;
-            try
-            {
-                macrosOver = values[1] + values[2] + values[3] > InputRules.MaxMacrosPer100g;
-            }
-            catch (OverflowException)
-            {
-                // Over the limit either way.
-                macrosOver = true;
-            }
-
-            if (macrosOver)
+            if (limits.MacrosOver)
             {
                 const string message = "Protein, fat and carbs together are at most 100 g per 100 g.";
                 errors.Add("entry.proteinPer100g", message);

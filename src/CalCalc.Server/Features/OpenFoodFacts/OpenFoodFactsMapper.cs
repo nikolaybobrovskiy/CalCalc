@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Kernel = AK0.CalCalcCore.Kernel;
 using CalCalc.Server.Data.Entities;
 using CalCalc.Server.Domain;
 using CalCalc.Server.Features.Foods;
@@ -35,8 +36,6 @@ public static class OpenFoodFactsMapper
     public const string Volume = "volume";
     public const string Unknown = "unknown";
 
-    private const decimal KjPerKcal = 4.184m;
-
     public static OpenFoodFactsLookupView Map(string barcode, JsonElement product)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(barcode);
@@ -49,17 +48,17 @@ public static class OpenFoodFactsMapper
         var kcalFromKj = false;
         if (unit == Grams && product.TryGetProperty("nutriments", out var nutriments) && nutriments.ValueKind == JsonValueKind.Object)
         {
-            kcal = Value(nutriments, "energy-kcal_100g", InputRules.MaxKcalPer100g, divideBy: null);
+            kcal = Value(nutriments, "energy-kcal_100g", InputRules.MaxKcalPer100g, divideByKj: false);
             if (kcal is null && !HasValue(nutriments, "energy-kcal_100g"))
             {
                 var kj = HasValue(nutriments, "energy-kj_100g") ? "energy-kj_100g" : "energy_100g";
-                kcal = Value(nutriments, kj, InputRules.MaxKcalPer100g, divideBy: KjPerKcal);
+                kcal = Value(nutriments, kj, InputRules.MaxKcalPer100g, divideByKj: true);
                 kcalFromKj = kcal is not null;
             }
 
-            protein = Value(nutriments, "proteins_100g", InputRules.MaxMacrosPer100g, divideBy: null);
-            fat = Value(nutriments, "fat_100g", InputRules.MaxMacrosPer100g, divideBy: null);
-            carbs = Value(nutriments, "carbohydrates_100g", InputRules.MaxMacrosPer100g, divideBy: null);
+            protein = Value(nutriments, "proteins_100g", InputRules.MaxMacrosPer100g, divideByKj: false);
+            fat = Value(nutriments, "fat_100g", InputRules.MaxMacrosPer100g, divideByKj: false);
+            carbs = Value(nutriments, "carbohydrates_100g", InputRules.MaxMacrosPer100g, divideByKj: false);
         }
 
         var missing = new List<string>();
@@ -142,7 +141,7 @@ public static class OpenFoodFactsMapper
     /// A number or numeric string, optionally divided, rounded to 1 decimal (away from zero). Null when
     /// missing, not a number, negative or above <paramref name="max"/>.
     /// </summary>
-    private static decimal? Value(JsonElement nutriments, string name, decimal max, decimal? divideBy)
+    private static decimal? Value(JsonElement nutriments, string name, decimal max, bool divideByKj)
     {
         if (!nutriments.TryGetProperty(name, out var field))
         {
@@ -163,9 +162,8 @@ public static class OpenFoodFactsMapper
                 return null;
         }
 
-        // The range is checked before rounding, so 950.01 kcal or -0.01 g is not rounded into range.
-        var value = divideBy is { } d ? raw / d : raw;
-        return value < 0 || value > max ? null : Nutrition.Round(value);
+        var result = Kernel.MapOffNutrient(raw, max, divideByKj);
+        return result.HasValue ? result.Value : null;
     }
 
     private static void AddIfNull(List<string> missing, string name, object? value)

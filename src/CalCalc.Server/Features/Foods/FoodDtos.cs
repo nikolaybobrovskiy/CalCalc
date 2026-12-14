@@ -1,6 +1,7 @@
 using CalCalc.Server.Data.Entities;
 using CalCalc.Server.Domain;
 using CalCalc.Server.Infrastructure;
+using AK0.CalCalcCore;
 
 namespace CalCalc.Server.Features.Foods;
 
@@ -150,42 +151,19 @@ public sealed record FoodInput(
     }
 
     /// <summary>
-    /// Kcal and protein + fat + carbs limits on the per-100 g equivalent. A huge value can
-    /// overflow <c>decimal</c> on the way; it is over the limit either way.
+    /// Kcal and protein + fat + carbs limits on the per-100 g equivalent.
     /// </summary>
     private void CheckPer100gLimits(ValidationErrors errors, string prefix, NutritionBasis basis)
     {
-        static decimal Per100g(decimal value, NutritionBasis basis, decimal? portionGrams) =>
-            basis == NutritionBasis.Per100g ? value : Nutrition.Round(value * 100m / portionGrams!.Value);
-
-        bool kcalOver;
-        try
-        {
-            kcalOver = Per100g(Kcal!.Value, basis, StandardPortionGrams) > InputRules.MaxKcalPer100g;
-        }
-        catch (OverflowException)
-        {
-            kcalOver = true;
-        }
-
-        if (kcalOver)
+        var limits = Kernel.CheckPer100gLimits(
+            new AK0.CalCalcCore.NutritionValues(Kcal!.Value, Protein!.Value, Fat!.Value, Carbs!.Value),
+            basis == NutritionBasis.PerPortion, StandardPortionGrams ?? 0m);
+        if (limits.KcalOver)
         {
             errors.Add(prefix + "kcal", $"At most {InputRules.MaxKcalPer100g} kcal per 100 g.");
         }
 
-        bool macrosOver;
-        try
-        {
-            macrosOver = Per100g(Protein!.Value, basis, StandardPortionGrams)
-                + Per100g(Fat!.Value, basis, StandardPortionGrams)
-                + Per100g(Carbs!.Value, basis, StandardPortionGrams) > InputRules.MaxMacrosPer100g;
-        }
-        catch (OverflowException)
-        {
-            macrosOver = true;
-        }
-
-        if (macrosOver)
+        if (limits.MacrosOver)
         {
             const string message = "Protein, fat and carbs together are at most 100 g per 100 g.";
             errors.Add(prefix + "protein", message);
@@ -236,13 +214,13 @@ public static class InputRules
             return false;
         }
 
-        if (v < 0)
+        switch (Kernel.ValidateNutritionValue(v))
         {
-            errors.Add(key, "Must not be negative.");
-            return false;
+            case 0: return true;
+            case 1: errors.Add(key, "Must not be negative."); return false;
+            case 2: errors.Add(key, "At most 1 decimal place."); return false;
+            default: throw new InvalidOperationException("Unexpected nutrition validation code.");
         }
-
-        return OneDecimal(errors, key, v);
     }
 
     /// <summary>More than 0, at most 5000, at most 1 decimal.</summary>
@@ -250,13 +228,13 @@ public static class InputRules
     {
         ArgumentNullException.ThrowIfNull(errors);
 
-        if (grams <= 0 || grams > MaxGrams)
+        switch (Kernel.ValidateGrams(grams))
         {
-            errors.Add(key, $"Must be more than 0 and at most {MaxGrams} g.");
-            return false;
+            case 0: return true;
+            case 1: errors.Add(key, $"Must be more than 0 and at most {MaxGrams} g."); return false;
+            case 2: errors.Add(key, "At most 1 decimal place."); return false;
+            default: throw new InvalidOperationException("Unexpected grams validation code.");
         }
-
-        return OneDecimal(errors, key, grams);
     }
 
     /// <summary>More than 0, at most 10.</summary>
@@ -264,19 +242,18 @@ public static class InputRules
     {
         ArgumentNullException.ThrowIfNull(errors);
 
-        if (fraction <= 0 || fraction > MaxPortionFraction)
+        switch (Kernel.ValidatePortionFraction(fraction))
         {
-            errors.Add(key, $"Must be more than 0 and at most {MaxPortionFraction}.");
-            return false;
+            case 0: return true;
+            case 1: errors.Add(key, $"Must be more than 0 and at most {MaxPortionFraction}."); return false;
+            default: throw new InvalidOperationException("Unexpected portion fraction validation code.");
         }
-
-        return true;
     }
 
     /// <summary>At most 1 decimal place.</summary>
     public static bool OneDecimal(ValidationErrors errors, string key, decimal value)
     {
-        if (decimal.Round(value, 1) != value)
+        if (!Kernel.HasOneDecimal(value))
         {
             errors.Add(key, "At most 1 decimal place.");
             return false;

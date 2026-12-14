@@ -4,6 +4,8 @@ using CalCalc.Server.Domain;
 using CalCalc.Server.Features.Foods;
 using CalCalc.Server.Infrastructure;
 using Microsoft.EntityFrameworkCore;
+using Kernel = AK0.CalCalcCore.Kernel;
+using EntryAmountDecision = AK0.CalCalcCore.EntryAmountDecision;
 
 namespace CalCalc.Server.Features.Entries;
 
@@ -257,34 +259,19 @@ public static class EntryEndpoints
 
         var errors = new ValidationErrors();
         input!.Validate(errors);
-        if (!errors.HasErrors && entry.Kind == EntryKind.Quick)
+        if (!errors.HasErrors)
         {
-            if (input.Grams is not null || input.PortionFraction is not null)
+            var decision = CheckUpdatePolicy(entry, input);
+            switch (decision.Code)
             {
-                errors.Add("grams", "A quick entry has no grams or portion fraction.");
-            }
-            else if (input.Quick is { Kcal: null })
-            {
-                errors.Add("quick.kcal", "Required.");
-            }
-        }
-        else if (!errors.HasErrors && input.Quick is not null)
-        {
-            errors.Add("quick", "This entry has a food; quick values are only for a quick entry.");
-        }
-        else if (!errors.HasErrors && entry.Grams is null && input.Grams is not null)
-        {
-            errors.Add("grams", "This entry is logged in portions and has no weight; enter a portion fraction.");
-        }
-        else if (!errors.HasErrors && entry.Grams is not null && input.PortionFraction is { } fraction)
-        {
-            if (entry.Food!.StandardPortionGrams is null)
-            {
-                errors.Add("portionFraction", "The food has no standard portion weight.");
-            }
-            else
-            {
-                CheckGramsFromFraction(errors, entry.Food!, fraction);
+                case 0: break;
+                case 1: errors.Add("grams", "A quick entry has no grams or portion fraction."); break;
+                case 2: errors.Add("quick.kcal", "Required."); break;
+                case 3: errors.Add("quick", "This entry has a food; quick values are only for a quick entry."); break;
+                case 4: errors.Add("grams", "This entry is logged in portions and has no weight; enter a portion fraction."); break;
+                case 5: errors.Add("portionFraction", "The food has no standard portion weight."); break;
+                case 6: CheckGramsFromFraction(errors, decision); break;
+                default: throw new InvalidOperationException("Unexpected entry update policy code.");
             }
         }
 
@@ -317,6 +304,17 @@ public static class EntryEndpoints
 
         await db.SaveChangesAsync(cancellationToken);
         return TypedResults.Ok(await LoadViewAsync(db, id, cancellationToken));
+    }
+
+    internal static EntryAmountDecision CheckUpdatePolicy(Entry entry, EntryUpdate input)
+    {
+        // The stored snapshot determines the mode, even after a change of food basis.
+        var portionGrams = entry.Food?.StandardPortionGrams;
+        return Kernel.CheckEntryUpdatePolicy(
+            entry.Kind == EntryKind.Quick, entry.Grams is not null,
+            portionGrams is not null, portionGrams ?? 0m,
+            input.Grams is not null, input.PortionFraction is not null, input.PortionFraction ?? 0m,
+            input.Quick is not null, input.Quick?.Kcal is not null);
     }
 
     private static async Task<IResult> DeleteAsync(Guid id, CalCalcDbContext db, CancellationToken cancellationToken)
@@ -360,14 +358,10 @@ public static class EntryEndpoints
     private static Microsoft.AspNetCore.Http.HttpResults.ProblemHttpResult EntryDeleted(Guid id) =>
         ApiErrors.Conflict($"Entry {id} was deleted.");
 
-    /// <summary>The grams a fraction converts to must also satisfy the grams rule (0 &lt; g ≤ 5000).</summary>
-    private static void CheckGramsFromFraction(ValidationErrors errors, Food food, decimal fraction)
+    /// <summary>Report the kernel's out-of-range converted grams.</summary>
+    private static void CheckGramsFromFraction(ValidationErrors errors, EntryAmountDecision decision)
     {
-        var grams = Nutrition.GramsFromFraction(food, fraction);
-        if (grams <= 0 || grams > InputRules.MaxGrams)
-        {
-            errors.Add("portionFraction", $"This fraction gives {grams} g; the amount must be more than 0 and at most {InputRules.MaxGrams} g.");
-        }
+        errors.Add("portionFraction", $"This fraction gives {decision.ComputedGrams} g; the amount must be more than 0 and at most {InputRules.MaxGrams} g.");
     }
 
     /// <summary>
@@ -382,28 +376,16 @@ public static class EntryEndpoints
             return;
         }
 
-        if (Nutrition.IsPortionOnly(food))
+        var decision = Kernel.CheckEntryAmountForFood(
+            food.Basis == NutritionBasis.PerPortion, food.StandardPortionGrams is not null,
+            food.StandardPortionGrams ?? 0m, grams is not null, fraction is not null, fraction ?? 0m);
+        switch (decision.Code)
         {
-            if (grams is not null)
-            {
-                errors.Add("grams", "This food has no weight; enter the amount as a portion fraction.");
-            }
-
-            return;
-        }
-
-        if (fraction is not { } f)
-        {
-            return;
-        }
-
-        if (food.StandardPortionGrams is null)
-        {
-            errors.Add("portionFraction", "The food has no standard portion weight.");
-        }
-        else
-        {
-            CheckGramsFromFraction(errors, food, f);
+            case 0: break;
+            case 1: errors.Add("grams", "This food has no weight; enter the amount as a portion fraction."); break;
+            case 2: errors.Add("portionFraction", "The food has no standard portion weight."); break;
+            case 3: CheckGramsFromFraction(errors, decision); break;
+            default: throw new InvalidOperationException("Unexpected food amount decision code.");
         }
     }
 

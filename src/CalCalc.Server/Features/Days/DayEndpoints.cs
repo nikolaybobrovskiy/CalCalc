@@ -1,4 +1,5 @@
 using System.Globalization;
+using Kernel = AK0.CalCalcCore.Kernel;
 using CalCalc.Server.Data;
 using CalCalc.Server.Domain;
 using CalCalc.Server.Features.Entries;
@@ -31,11 +32,13 @@ public static class DayEndpoints
                 .OrderBy(e => e.LoggedAt)
                 .ToListAsync(cancellationToken);
 
-            var totals = new NutritionValues(
-                entries.Sum(e => e.Kcal),
-                entries.Sum(e => e.Protein),
-                entries.Sum(e => e.Fat),
-                entries.Sum(e => e.Carbs));
+            AK0.CalCalcCore.NutritionValues accumulated = default;
+            foreach (var entry in entries)
+            {
+                accumulated = Kernel.AddNutritionTotals(accumulated,
+                    new AK0.CalCalcCore.NutritionValues(entry.Kcal, entry.Protein, entry.Fat, entry.Carbs));
+            }
+            var totals = Nutrition.FromCore(Kernel.FinalizeDayTotals(accumulated));
 
             return TypedResults.Ok(new DayView(day, totals, entries.Select(EntryView.From).ToList()));
         });

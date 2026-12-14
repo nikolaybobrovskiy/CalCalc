@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Kernel = AK0.CalCalcCore.Kernel;
 using CalCalc.Server.Data;
 using CalCalc.Server.Data.Entities;
 using CalCalc.Server.Domain;
@@ -45,45 +46,19 @@ public static class EntryTextAmounts
     public static (decimal? Grams, decimal? Fraction) For(Food food, decimal? amount, EntryTextUnit? unit)
     {
         ArgumentNullException.ThrowIfNull(food);
-        if (amount is not { } value || unit is null)
+        var unitKind = unit switch
         {
-            return (null, null);
-        }
-
-        var portionGrams = food.StandardPortionGrams is > 0 ? food.StandardPortionGrams : null;
-        if (unit == EntryTextUnit.Portion)
-        {
-            if (food.Basis == NutritionBasis.PerPortion)
-            {
-                return FractionFits(food, value) ? (null, value) : (null, null);
-            }
-
-            return portionGrams is not null && FractionFits(food, value)
-                ? (Nutrition.GramsFromFraction(food, value), value)
-                : (null, null);
-        }
-
-        // Grams, or millilitres counted as grams.
-        // An amount over the gram limit can't fit as grams or as portions of any weight; it is
-        // dropped here, before a division by a small portion weight could overflow.
-        if (value > InputRules.MaxGrams)
-        {
-            return (null, null);
-        }
-
-        if (food.Basis == NutritionBasis.Per100g)
-        {
-            var grams = Nutrition.Round(value);
-            return GramsFit(grams) ? (grams, null) : (null, null);
-        }
-
-        if (portionGrams is not { } weight)
-        {
-            return (null, null);
-        }
-
-        var fraction = Math.Round(value / weight, 2, MidpointRounding.AwayFromZero);
-        return FractionFits(food, fraction) ? (null, fraction) : (null, null);
+            null => 0L,
+            EntryTextUnit.Grams => 1L,
+            EntryTextUnit.Millilitres => 2L,
+            EntryTextUnit.Portion => 3L,
+            _ => throw new ArgumentOutOfRangeException(nameof(unit)),
+        };
+        var result = Kernel.ResolveEntryTextAmount(
+            food.Basis == NutritionBasis.PerPortion,
+            food.StandardPortionGrams.HasValue, food.StandardPortionGrams.GetValueOrDefault(),
+            amount.HasValue, amount.GetValueOrDefault(), unitKind);
+        return (result.HasGrams ? result.Grams : null, result.HasFraction ? result.Fraction : null);
     }
 
     /// <summary>Totals for the amount, by the entry rules; null without an amount.</summary>
@@ -97,19 +72,6 @@ public static class EntryTextAmounts
 
         var amountGrams = fraction is { } portions ? Nutrition.GramsFromFraction(food, portions) : grams;
         return amountGrams is { } g ? Nutrition.ForEntry(Nutrition.Per100g(food), g) : null;
-    }
-
-    private static bool GramsFit(decimal grams) => grams > 0 && grams <= InputRules.MaxGrams;
-
-    private static bool FractionFits(Food food, decimal fraction)
-    {
-        if (fraction <= 0 || fraction > InputRules.MaxPortionFraction)
-        {
-            return false;
-        }
-
-        // With a weight, the grams the fraction stands for must fit too.
-        return food.StandardPortionGrams is not > 0 || GramsFit(Nutrition.GramsFromFraction(food, fraction));
     }
 }
 
