@@ -537,7 +537,7 @@ export async function getDay(date: string, signal?: AbortSignal): Promise<DayVie
       }
     }
     views.push(...(await dayView(tx, date, local)).entries)
-    return { date, totals: sumTotals(views), entries: views }
+    return { date, totals: sumTotals(views), entries: views, calorieGoal: server.calorieGoal }
   })
 }
 

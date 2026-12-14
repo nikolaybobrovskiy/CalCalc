@@ -9,7 +9,8 @@ using Microsoft.EntityFrameworkCore;
 namespace CalCalc.Server.Features.Days;
 
 /// <summary>A day: its entries in logging order and totals summed from the stored entry values.</summary>
-public sealed record DayView(DateOnly Date, NutritionValues Totals, IReadOnlyList<EntryView> Entries);
+public sealed record DayView(DateOnly Date, NutritionValues Totals, IReadOnlyList<EntryView> Entries,
+    CalorieGoalView? CalorieGoal);
 
 public static class DayEndpoints
 {
@@ -17,6 +18,7 @@ public static class DayEndpoints
     public static IEndpointRouteBuilder MapDayEndpoints(this IEndpointRouteBuilder app)
     {
         ArgumentNullException.ThrowIfNull(app);
+        CalorieGoals.Map(app);
 
         // The date is read as text so a bad value becomes a field error on "date".
         app.MapGet("/api/days/{date}", async Task<IResult> (string date, CalCalcDbContext db, CancellationToken cancellationToken) =>
@@ -40,7 +42,8 @@ public static class DayEndpoints
             }
             var totals = Nutrition.FromCore(Kernel.FinalizeDayTotals(accumulated));
 
-            return TypedResults.Ok(new DayView(day, totals, entries.Select(EntryView.From).ToList()));
+            var balance = await CalorieGoals.ForDayAsync(db, day, cancellationToken);
+            return TypedResults.Ok(new DayView(day, totals, entries.Select(EntryView.From).ToList(), balance));
         });
 
         return app;

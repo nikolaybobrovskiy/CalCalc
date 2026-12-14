@@ -136,7 +136,20 @@ export interface EntryView {
   carbsPer100g: number | null
 }
 
+export interface CalorieGoal {
+  weeklyKcal: number
+  startDate: string
+}
+
+export interface GoalBalance extends CalorieGoal {
+  daysElapsed: number
+  plannedKcal: number
+  actualKcal: number
+  deltaKcal: number
+}
+
 export interface DayView {
+  calorieGoal?: GoalBalance | null
   date: string
   totals: NutritionValues
   entries: EntryView[]
@@ -267,6 +280,7 @@ export interface ServerEntryView extends Omit<EntryView, 'foodId'> {
 }
 
 export interface ServerDayView {
+  calorieGoal?: GoalBalance | null
   date: string
   totals: NutritionValues
   entries: ServerEntryView[]

@@ -132,6 +132,31 @@ export fn has_one_decimal(value: decimal96) -> bool {
     has_max_decimals(value, 1)
 }
 
+export fn valid_weekly_kcal(value: decimal96) -> bool {
+    value > 0m && value <= 70000m && has_one_decimal(value)
+}
+
+/// DateOnly day zero was a Monday.
+export fn valid_goal_start(day: i64) -> bool {
+    day % 7 == 0
+}
+
+export fn goal_active(start: i64, day: i64) -> bool {
+    day >= start
+}
+
+struct GoalBalance {
+    days_elapsed: i64,
+    planned_kcal: decimal96,
+    delta_kcal: decimal96
+}
+
+export fn goal_balance(weekly: decimal96, start: i64, day: i64, actual: decimal96) -> GoalBalance {
+    let days = day - start + 1;
+    let planned = round_nutrition(weekly * decimal_from_i64(days) / 7m);
+    GoalBalance { days_elapsed: days, planned_kcal: planned, delta_kcal: actual - planned }
+}
+
 /// 0 = ok, 1 = negative, 2 = too many decimals.
 export fn validate_nutrition_value(value: decimal96) -> i64 {
     if value < 0m {

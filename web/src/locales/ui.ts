@@ -1,5 +1,17 @@
 // English source strings are stable translation keys. User content is never a key.
 export const uiMessages: Record<string, string> = {
+  'Weekly calorie goal': 'Недельная цель по калориям',
+  'Start date (Monday)': 'Дата начала (понедельник)',
+  'Disable goal': 'Отключить цель',
+  'Choose a Monday.': 'Выберите понедельник.',
+  'Enter 0.1 to 70000 kcal, with at most one decimal place.': 'Введите от 0,1 до 70000 ккал, не более одного знака после запятой.',
+  'Cannot access goal. Please try again.': 'Цель недоступна. Попробуйте ещё раз.',
+  'Over plan': 'Перерасход',
+  'Under plan': 'Недорасход',
+  'On plan': 'По плану',
+  'Synced since': 'По данным синхронизации с',
+  Actual: 'Факт',
+  Planned: 'План',
   'Sign in to CalCalc': 'Вход в CalCalc',
   'Use the account provided by your administrator.': 'Используйте учётную запись, предоставленную администратором.',
   Username: 'Имя пользователя',

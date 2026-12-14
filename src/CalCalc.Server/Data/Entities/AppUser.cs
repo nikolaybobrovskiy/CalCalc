@@ -10,4 +10,6 @@ public class AppUser
     public string SecurityStamp { get; set; } = "";
     public bool IsAdmin { get; set; }
     public bool IsEnabled { get; set; } = true;
+    public decimal? WeeklyKcal { get; set; }
+    public DateOnly? GoalStartDate { get; set; }
 }
