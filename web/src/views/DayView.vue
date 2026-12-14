@@ -67,7 +67,7 @@ async function remove(entry: EntryView): Promise<void> {
   <main class="page">
     <DateSwitcher :date="date" @change="goTo" />
     <Totals :totals="day?.totals ?? null" />
-    <WeeklyGoal :balance="day?.calorieGoal" @changed="refresh" />
+    <WeeklyGoal :balance="error ? null : day?.calorieGoal" @changed="refresh" />
 
     <div class="add-row">
       <SplitAddButton :to="{ name: 'add', query: { date } }" :quick-to="{ name: 'quick', query: { date } }" />
