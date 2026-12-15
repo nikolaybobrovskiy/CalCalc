@@ -4,7 +4,6 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DateSwitcher from '@/components/DateSwitcher.vue'
 import Totals from '@/components/Totals.vue'
-import WeeklyGoal from '@/components/WeeklyGoal.vue'
 import EntryList from '@/components/EntryList.vue'
 import SplitAddButton from '@/components/SplitAddButton.vue'
 import VoicePanel from '@/components/VoicePanel.vue'
@@ -66,8 +65,7 @@ async function remove(entry: EntryView): Promise<void> {
 <template>
   <main class="page">
     <DateSwitcher :date="date" @change="goTo" />
-    <Totals :totals="day?.totals ?? null" />
-    <WeeklyGoal :balance="error ? null : day?.calorieGoal" @changed="refresh" />
+    <Totals :totals="day?.totals ?? null" :balance="error ? null : day?.calorieGoal" />
 
     <div class="add-row">
       <SplitAddButton :to="{ name: 'add', query: { date } }" :quick-to="{ name: 'quick', query: { date } }" />

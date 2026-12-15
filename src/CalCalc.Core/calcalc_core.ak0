@@ -132,11 +132,36 @@ export fn has_one_decimal(value: decimal96) -> bool {
     has_max_decimals(value, 1)
 }
 
-export fn valid_weekly_kcal(value: decimal96) -> bool {
-    value > 0m && value <= 70000m && has_one_decimal(value)
+struct WeekdayPlan {
+    mon: decimal96,
+    tue: decimal96,
+    wed: decimal96,
+    thu: decimal96,
+    fri: decimal96,
+    sat: decimal96,
+    sun: decimal96
 }
 
-/// DateOnly day zero was a Monday.
+export fn valid_day_kcal(value: decimal96) -> bool {
+    value >= 0m && value <= 10000m && has_one_decimal(value)
+}
+
+export fn weekly_kcal_total(plan: WeekdayPlan) -> decimal96 {
+    plan.mon + plan.tue + plan.wed + plan.thu + plan.fri + plan.sat + plan.sun
+}
+
+export fn valid_weekday_plan(plan: WeekdayPlan) -> bool {
+    valid_day_kcal(plan.mon)
+        && valid_day_kcal(plan.tue)
+        && valid_day_kcal(plan.wed)
+        && valid_day_kcal(plan.thu)
+        && valid_day_kcal(plan.fri)
+        && valid_day_kcal(plan.sat)
+        && valid_day_kcal(plan.sun)
+        && weekly_kcal_total(plan) > 0m
+}
+
+/// DateOnly day zero (0001-01-01) was a Monday.
 export fn valid_goal_start(day: i64) -> bool {
     day % 7 == 0
 }
@@ -145,16 +170,61 @@ export fn goal_active(start: i64, day: i64) -> bool {
     day >= start
 }
 
+export fn day_target_kcal(plan: WeekdayPlan, day: i64) -> decimal96 {
+    let dow = day % 7;
+    if dow == 0 {
+        plan.mon
+    } else if dow == 1 {
+        plan.tue
+    } else if dow == 2 {
+        plan.wed
+    } else if dow == 3 {
+        plan.thu
+    } else if dow == 4 {
+        plan.fri
+    } else if dow == 5 {
+        plan.sat
+    } else {
+        plan.sun
+    }
+}
+
 struct GoalBalance {
     days_elapsed: i64,
+    weekly_kcal: decimal96,
+    day_kcal: decimal96,
     planned_kcal: decimal96,
     delta_kcal: decimal96
 }
 
-export fn goal_balance(weekly: decimal96, start: i64, day: i64, actual: decimal96) -> GoalBalance {
+export fn goal_balance(plan: WeekdayPlan, start: i64, day: i64, actual: decimal96) -> GoalBalance {
     let days = day - start + 1;
-    let planned = round_nutrition(weekly * decimal_from_i64(days) / 7m);
-    GoalBalance { days_elapsed: days, planned_kcal: planned, delta_kcal: actual - planned }
+    let full_weeks = days / 7;
+    let rem = days % 7;
+    let weekly = weekly_kcal_total(plan);
+    let partial = if rem == 0 {
+        0m
+    } else if rem == 1 {
+        plan.mon
+    } else if rem == 2 {
+        plan.mon + plan.tue
+    } else if rem == 3 {
+        plan.mon + plan.tue + plan.wed
+    } else if rem == 4 {
+        plan.mon + plan.tue + plan.wed + plan.thu
+    } else if rem == 5 {
+        plan.mon + plan.tue + plan.wed + plan.thu + plan.fri
+    } else {
+        plan.mon + plan.tue + plan.wed + plan.thu + plan.fri + plan.sat
+    };
+    let planned = decimal_from_i64(full_weeks) * weekly + partial;
+    GoalBalance {
+        days_elapsed: days,
+        weekly_kcal: weekly,
+        day_kcal: day_target_kcal(plan, day),
+        planned_kcal: planned,
+        delta_kcal: actual - planned
+    }
 }
 
 /// 0 = ok, 1 = negative, 2 = too many decimals.

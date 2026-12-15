@@ -9,6 +9,8 @@
   --color-accent-fg: #1a0a14;
   --color-accent-soft: #3b1f3a;
   --color-danger: #f2a49f;
+  --color-goal-under: #4ade80;
+  --color-goal-over: #fca5a5;
   --color-warning: #f0c060;
   --color-star: #f2c14e;
   --color-toast-bg: #f3eefc;
@@ -17,4 +19,5 @@
   --totals-background: linear-gradient(135deg, var(--color-accent), #ff5ca8);
   --totals-color: #ffffff;
   --totals-muted: #ffffffcc;
+  --totals-goal-bg: rgb(15 10 28 / 55%);
 }

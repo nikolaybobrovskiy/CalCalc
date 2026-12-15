@@ -43,6 +43,7 @@ onBeforeUnmount(() => {
       <span v-if="user" class="username">{{ user.username }}</span>
       <ThemePicker />
       <LanguagePicker />
+      <RouterLink v-if="user" to="/goal" class="btn" data-test="app-menu-goal" @click="close()">{{ t('Calorie plan') }}</RouterLink>
       <RouterLink v-if="user && canAdmin" to="/admin" class="btn" @click="close()">{{ t('Users') }}</RouterLink>
       <button v-if="user" type="button" class="btn" data-test="app-menu-signout" @click="emit('signOut')">{{ t('Sign out') }}</button>
     </section>

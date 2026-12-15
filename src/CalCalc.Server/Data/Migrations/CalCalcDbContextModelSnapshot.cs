@@ -22,7 +22,28 @@ namespace CalCalc.Server.Data.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("TEXT");
 
+                    b.Property<decimal?>("GoalFriKcal")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("GoalMonKcal")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("GoalSatKcal")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateOnly?>("GoalStartDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("GoalSunKcal")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("GoalThuKcal")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("GoalTueKcal")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("GoalWedKcal")
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("IsAdmin")
@@ -46,9 +67,6 @@ namespace CalCalc.Server.Data.Migrations
                     b.Property<string>("Username")
                         .IsRequired()
                         .HasMaxLength(64)
-                        .HasColumnType("TEXT");
-
-                    b.Property<decimal?>("WeeklyKcal")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");

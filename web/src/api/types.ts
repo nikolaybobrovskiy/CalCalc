@@ -136,12 +136,26 @@ export interface EntryView {
   carbsPer100g: number | null
 }
 
+export interface WeekdayKcal {
+  monday: number
+  tuesday: number
+  wednesday: number
+  thursday: number
+  friday: number
+  saturday: number
+  sunday: number
+}
+
 export interface CalorieGoal {
+  days: WeekdayKcal
   weeklyKcal: number
   startDate: string
 }
 
-export interface GoalBalance extends CalorieGoal {
+export interface GoalBalance {
+  weeklyKcal: number
+  dayKcal: number
+  startDate: string
   daysElapsed: number
   plannedKcal: number
   actualKcal: number

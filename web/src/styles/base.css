@@ -10,6 +10,8 @@
   --color-accent-fg: #ffffff;
   --color-accent-soft: #e3f1e8;
   --color-danger: #b3261e;
+  --color-goal-under: #15803d;
+  --color-goal-over: #dc2626;
   --color-warning: #8a5a00;
   --color-star: #d99a00;
   --color-toast-bg: #2b312e;
@@ -40,6 +42,7 @@
   --totals-muted: var(--color-muted);
   --totals-value-color: var(--totals-color);
   --totals-value-shadow: none;
+  --totals-goal-bg: transparent;
 
   color-scheme: light;
   font-family: var(--font-family);
@@ -63,6 +66,8 @@
     --color-accent-fg: #0b1a11;
     --color-accent-soft: #1e3a2a;
     --color-danger: #f2a49f;
+    --color-goal-under: #4ade80;
+    --color-goal-over: #f87171;
     --color-warning: #f0c060;
     --color-star: #f2c14e;
     --color-toast-bg: #e6ebe8;
