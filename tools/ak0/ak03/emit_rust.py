@@ -324,7 +324,7 @@ class _RustEmitter:
         sub = _RustEmitter(checked, mod_name, include_service=False)
         inner_lines: list[str] = [
             f"pub mod {_rident(mod_name)} {{",
-            "    #![allow(unused_variables, unused_imports, unused_assignments, dead_code, unused_parens, clippy::all)]",
+            "    #![allow(unused_variables, unused_imports, unused_assignments, dead_code, unused_parens, non_snake_case, clippy::all)]",
             "    use std::collections::BTreeMap;",
             "    use ak0_compat::{",
             "        json_as_string, json_decode, json_encode, json_get_ci_first, json_is_object,",
@@ -361,7 +361,7 @@ class _RustEmitter:
     def emit_lib_rs(self) -> str:
         lines: list[str] = [
             "//! Generated standalone Rust crate emitted by AK0/0.3 compiler.",
-            "#![allow(unused_variables, unused_imports, unused_assignments, dead_code, unused_parens, clippy::all)]",
+            "#![allow(unused_variables, unused_imports, unused_assignments, dead_code, unused_parens, non_snake_case, clippy::all)]",
             "",
             "use std::collections::BTreeMap;",
         ]
