@@ -1,0 +1,3347 @@
+profile service;
+
+import calcalc_core;
+import barcodes;
+import sync_page;
+import sync_wire;
+import off_mapper;
+import prompts;
+import recognition;
+import mcp_protocol;
+
+@json(string_enum, stj_strict)
+enum NutritionBasis { Per100g, PerPortion }
+
+@json(string_enum, stj_strict)
+enum FoodSource { Manual, Label, Estimate, OpenFoodFacts }
+
+@json(string_enum, stj_strict)
+enum EntryKind { Food, Quick }
+
+// ===========================================================================
+// 1. Database Schema (verified against trusted CalCalc SQLite DDL + triggers)
+// ===========================================================================
+
+schema calcalc_db (sqlite) {
+    table Users (tenant: Id, identity(NormalizedUsername, PasswordHash, SecurityStamp, IsEnabled, IsAdmin, Username)) {
+        Id: Uuid @codec(uuid_text_upper_d) pk,
+        Username: string,
+        NormalizedUsername: string unique,
+        PasswordHash: Option<string>,
+        SecurityStamp: string,
+        IsAdmin: bool @codec(sqlite_bool_int),
+        IsEnabled: bool @codec(sqlite_bool_int),
+        GoalMonKcal: Option<decimal96> @codec(decimal96_text),
+        GoalTueKcal: Option<decimal96> @codec(decimal96_text),
+        GoalWedKcal: Option<decimal96> @codec(decimal96_text),
+        GoalThuKcal: Option<decimal96> @codec(decimal96_text),
+        GoalFriKcal: Option<decimal96> @codec(decimal96_text),
+        GoalSatKcal: Option<decimal96> @codec(decimal96_text),
+        GoalSunKcal: Option<decimal96> @codec(decimal96_text),
+        GoalStartDate: Option<Date> @codec(date_iso),
+    }
+
+    table Manufacturers (shared) {
+        Id: i64 pk,
+        Uid: Uuid @codec(uuid_text_upper_d) unique,
+        Name: string,
+        SearchName: string unique,
+        IsArchived: bool @codec(sqlite_bool_int),
+        EditedAt: Instant @codec(utc_ticks_text_trimmed),
+        ArrivedAt: Instant @codec(utc_ticks_text_trimmed),
+        ChangeSeq: i64,
+        triggers (Manufacturers_ChangeSeq_Insert, Manufacturers_ChangeSeq_Update),
+    }
+
+    table Foods (shared) {
+        Id: i64 pk,
+        Uid: Uuid @codec(uuid_text_upper_d) unique,
+        Name: string,
+        SearchName: string,
+        ManufacturerId: Option<i64>,
+        Basis: NutritionBasis @codec(text_enum),
+        Source: FoodSource @codec(text_enum),
+        Barcode: Option<string>,
+        Kcal: decimal96 @codec(decimal96_text),
+        Protein: decimal96 @codec(decimal96_text),
+        Fat: decimal96 @codec(decimal96_text),
+        Carbs: decimal96 @codec(decimal96_text),
+        StandardPortionGrams: Option<decimal96> @codec(decimal96_text),
+        IsArchived: bool @codec(sqlite_bool_int),
+        CreatedAt: Instant @codec(utc_ticks_text_trimmed),
+        UpdatedAt: Instant @codec(utc_ticks_text_trimmed),
+        EditedAt: Instant @codec(utc_ticks_text_trimmed),
+        ArrivedAt: Instant @codec(utc_ticks_text_trimmed),
+        ChangeSeq: i64,
+        triggers (Foods_ChangeSeq_Insert, Foods_ChangeSeq_Update),
+    }
+
+    table Portions (shared) {
+        Id: i64 pk,
+        Uid: Uuid @codec(uuid_text_upper_d) unique,
+        FoodId: i64,
+        Name: string,
+        Grams: decimal96 @codec(decimal96_text),
+        triggers (Portions_Food_Insert, Portions_Food_Update, Portions_Food_Delete),
+    }
+
+    table Entries (tenant: UserId) {
+        Id: Uuid @codec(uuid_text_upper_d) pk,
+        UserId: Uuid @codec(uuid_text_upper_d),
+        Date: Date @codec(date_iso),
+        LoggedAt: Instant @codec(utc_ticks_text_trimmed),
+        Kind: EntryKind @codec(text_enum),
+        FoodId: Option<i64>,
+        FoodName: string,
+        Note: Option<string>,
+        Grams: Option<decimal96> @codec(decimal96_text),
+        PortionFraction: Option<decimal96> @codec(decimal96_text),
+        Kcal: decimal96 @codec(decimal96_text),
+        Protein: decimal96 @codec(decimal96_text),
+        Fat: decimal96 @codec(decimal96_text),
+        Carbs: decimal96 @codec(decimal96_text),
+        KcalPerPortion: Option<decimal96> @codec(decimal96_text),
+        ProteinPerPortion: Option<decimal96> @codec(decimal96_text),
+        FatPerPortion: Option<decimal96> @codec(decimal96_text),
+        CarbsPerPortion: Option<decimal96> @codec(decimal96_text),
+        KcalPer100g: Option<decimal96> @codec(decimal96_text),
+        ProteinPer100g: Option<decimal96> @codec(decimal96_text),
+        FatPer100g: Option<decimal96> @codec(decimal96_text),
+        CarbsPer100g: Option<decimal96> @codec(decimal96_text),
+        EditedAt: Instant @codec(utc_ticks_text_trimmed),
+        ArrivedAt: Instant @codec(utc_ticks_text_trimmed),
+        DeletedAt: Option<Instant> @codec(utc_ticks_text_trimmed),
+        ChangeSeq: i64,
+        triggers (Entries_ChangeSeq_Insert, Entries_ChangeSeq_Update),
+    }
+
+    table SyncCounters (shared) { Id: i64 pk, Value: i64 }
+
+    table FoodUserStates (tenant: UserId) {
+        UserId: Uuid @codec(uuid_text_upper_d),
+        FoodId: i64,
+        IsFavorite: bool @codec(sqlite_bool_int),
+        FavoriteEditedAt: Instant @codec(utc_ticks_text_trimmed),
+        FavoriteArrivedAt: Instant @codec(utc_ticks_text_trimmed),
+        UseCount: i64,
+        LastUsedAt: Option<Instant> @codec(utc_ticks_text_trimmed),
+        ChangeSeq: i64,
+        pk (UserId, FoodId),
+        triggers (FoodUserStates_ChangeSeq_Insert, FoodUserStates_ChangeSeq_Update),
+    }
+
+    table SyncOps (tenant: UserId) {
+        UserId: Uuid @codec(uuid_text_upper_d),
+        OpId: Uuid @codec(uuid_text_upper_d),
+        ArrivedAt: Instant @codec(utc_ticks_text_trimmed),
+        Result: string,
+        pk (UserId, OpId),
+    }
+}
+
+// ===========================================================================
+// 2. Allowlisted Parameterized SQL Queries (AST + real SQLite DQS=0 checked)
+// ===========================================================================
+
+query read food_exists(food_id: i64) -> one<bool>
+on calcalc_db(Foods) scope(shared)
+sql """
+    SELECT EXISTS(SELECT 1 FROM "Foods" WHERE "Id" = :food_id)
+"""
+
+query read food_id_by_uid(uid: Uuid) -> optional<i64>
+on calcalc_db(Foods) scope(shared)
+sql """
+    SELECT "Id" FROM "Foods" WHERE "Uid" = :uid
+"""
+
+/// Atomic per-user LWW UPSERT matching FoodStates.cs:27-40.
+/// `:tenant_user` is injected from AuthenticatedUser (guaranteed non-empty).
+/// Local conflict predicates on FoodUserStates are authorized by db.write(FoodUserStates).
+query write upsert_favorite_lww(
+    food_id: i64,
+    is_favorite: bool,
+    edited_at: Instant,
+    arrived_at: Instant
+) -> affected_rows
+on calcalc_db(FoodUserStates) scope(tenant)
+sql """
+    INSERT INTO "FoodUserStates" (
+        "UserId", "FoodId", "IsFavorite",
+        "FavoriteEditedAt", "FavoriteArrivedAt",
+        "UseCount", "LastUsedAt", "ChangeSeq"
+    )
+    VALUES (:tenant_user, :food_id, :is_favorite, :edited_at, :arrived_at, 0, NULL, 0)
+    ON CONFLICT ("UserId", "FoodId") DO UPDATE SET
+        "IsFavorite" = excluded."IsFavorite",
+        "FavoriteEditedAt" = excluded."FavoriteEditedAt",
+        "FavoriteArrivedAt" = excluded."FavoriteArrivedAt"
+    WHERE excluded."FavoriteEditedAt" > "FoodUserStates"."FavoriteEditedAt"
+        OR (excluded."FavoriteEditedAt" = "FoodUserStates"."FavoriteEditedAt"
+            AND excluded."FavoriteArrivedAt" >= "FoodUserStates"."FavoriteArrivedAt")
+"""
+
+query read find_sync_op_result(op_id: Uuid) -> optional<string>
+on calcalc_db(SyncOps) scope(tenant)
+sql """
+    SELECT "Result" FROM "SyncOps"
+    WHERE "UserId" = :tenant_user AND "OpId" = :op_id
+"""
+
+query write insert_sync_op(
+    op_id: Uuid,
+    arrived_at: Instant,
+    result_json: string
+) -> unit
+on calcalc_db(SyncOps) scope(tenant)
+sql """
+    INSERT INTO "SyncOps" ("UserId", "OpId", "ArrivedAt", "Result")
+    VALUES (:tenant_user, :op_id, :arrived_at, :result_json)
+"""
+
+// ===========================================================================
+// 3. CalCalc HTTP Error & Sync Wire DTOs (100% in .ak0, zero runtime leakage)
+// ===========================================================================
+
+@json(camel_case, stj_strict)
+struct CalCalcProblem {
+    @json("type") problem_type: string,
+    title: string,
+    status: i64,
+    detail: string,
+    category: string,
+    trace_id: string,
+}
+
+@json(camel_case, stj_strict)
+struct CalCalcValidationProblem {
+    @json("type") problem_type: string,
+    title: string,
+    status: i64,
+    errors: Map<string, List<string>>,
+    trace_id: string,
+}
+
+@json(string_enum, stj_strict)
+enum SyncOpType {
+    UpsertManufacturer,
+    UpsertFood,
+    UpsertEntry,
+    DeleteEntry,
+    SetFavorite,
+}
+
+@json(string_enum, stj_strict)
+enum SyncOpStatus {
+    Applied,
+    Superseded,
+    Deleted,
+    Rejected,
+    Merged,
+}
+
+@json(camel_case, stj_strict, quoted_numbers)
+struct FoodState {
+    uid: Option<Uuid>, name: Option<string>, manufacturer_uid: Option<Uuid>, basis: Option<NutritionBasis>,
+    kcal: Option<decimal96>, protein: Option<decimal96>, fat: Option<decimal96>, carbs: Option<decimal96>,
+    standard_portion_grams: Option<decimal96>, @json(default_false) is_archived: bool, source: Option<FoodSource>,
+    portions: Option<List<Option<sync_wire.PortionState>>>, barcode: Option<string>, is_favorite: Option<bool>,
+}
+
+@json(camel_case, stj_strict, quoted_numbers)
+struct EntryState {
+    id: Option<Uuid>, date: Option<Date>, kind: Option<EntryKind>, food_uid: Option<Uuid>, food_name: Option<string>,
+    grams: Option<decimal96>, portion_fraction: Option<decimal96>,
+    kcal_per_100g: Option<decimal96>, protein_per_100g: Option<decimal96>,
+    fat_per_100g: Option<decimal96>, carbs_per_100g: Option<decimal96>,
+    kcal_per_portion: Option<decimal96>, protein_per_portion: Option<decimal96>,
+    fat_per_portion: Option<decimal96>, carbs_per_portion: Option<decimal96>, quick: Option<QuickInput>,
+}
+
+@json(camel_case, stj_strict)
+struct PushOp {
+    op_id: Option<Uuid>,
+    @json("type") op_type: Option<SyncOpType>,
+    edited_at: Option<Instant>,
+    manufacturer: Option<sync_wire.ManufacturerState>,
+    food: Option<FoodState>, entry: Option<EntryState>, entry_id: Option<Uuid>,
+    favorite: Option<sync_wire.FavoriteState>,
+}
+
+@json(camel_case, stj_strict)
+struct SyncPushBody {
+    ops: Option<List<Option<JsonValue>>>,
+}
+
+@json(camel_case, stj_strict)
+struct PushResult {
+    op_id: Option<Uuid>,
+    status: SyncOpStatus,
+    errors: Option<Map<string, List<string>>>,
+    merged_into: Option<Uuid>,
+}
+
+@json(camel_case, stj_strict)
+struct SyncPushView {
+    results: List<PushResult>,
+}
+
+struct OpStamp { id: Uuid, edited: Instant, arrived: Instant }
+
+enum DecodedOp {
+    Valid(op: PushOp),
+    Invalid(result: PushResult),
+}
+
+// ===========================================================================
+// 4. Pure HTTP Error Formatting, Parsing & Validation (zero capabilities)
+// ===========================================================================
+
+/// Mirrors ApiErrors.KeyFromPath (ApiErrors.cs:110-118), preserving original property casing.
+fn key_from_json_path(path: string) -> string {
+    if path == "" || path == "$" {
+        "body"
+    } else if str_starts_with(path, "$.") {
+        str_slice_from(path, 2)
+    } else if str_starts_with(path, "$") {
+        str_slice_from(path, 1)
+    } else {
+        path
+    }
+}
+
+fn problem_not_found(detail: string, trace: string) -> HttpResponse {
+    let body = CalCalcProblem {
+        problem_type: "https://tools.ietf.org/html/rfc9110#section-15.5.5",
+        title: "Not found",
+        status: 404,
+        detail: detail,
+        category: "not_found",
+        trace_id: trace,
+    };
+    HttpResponse::Json(404, "application/problem+json", json_encode(body))
+}
+
+fn validation_problem(errors: Map<string, List<string>>, trace: string) -> HttpResponse {
+    let body = CalCalcValidationProblem {
+        problem_type: "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+        title: "One or more validation errors occurred.",
+        status: 400,
+        errors: errors,
+        trace_id: trace,
+    };
+    HttpResponse::Json(400, "application/problem+json", json_encode(body))
+}
+
+fn ok_sync_push(results: List<PushResult>) -> HttpResponse {
+    let view = SyncPushView { results: results };
+    HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(view))
+}
+
+/// Application-owned body decode error mapping (ApiErrors.cs:96-107).
+fn map_body_error(err: BodyDecodeError, trace: string) -> HttpResponse {
+    match err {
+        BodyDecodeError::NullBody => field_error("body", "A request body is required.", trace),
+        BodyDecodeError::Malformed(jerr) => field_error(key_from_json_path(jerr.path), "The value is not valid.", trace),
+    }
+}
+
+fn rejected_with(op_id: Option<Uuid>, errors: Map<string, List<string>>) -> PushResult {
+    PushResult {
+        op_id: op_id,
+        status: SyncOpStatus::Rejected,
+        errors: Option::Some(errors),
+        merged_into: Option::None,
+    }
+}
+
+fn rejected_one(op_id: Option<Uuid>, key: string, message: string) -> PushResult {
+    let empty: Map<string, List<string>> = map_empty();
+    let errs = map_append_list(empty, key, message);
+    rejected_with(op_id, errs)
+}
+
+/// Mirrors SyncPush.HasTimeZone (SyncPush.cs:126-136): finds FIRST 'T'/'t' case-insensitively.
+fn has_timezone(text: string) -> bool {
+    match str_index_of_ci(text, "T") {
+        Option::None => false,
+        Option::Some(t) => {
+            let time_part = str_slice_from(text, t + 1);
+            str_ends_with(time_part, "Z")
+                || str_ends_with(time_part, "z")
+                || str_contains(time_part, "+")
+                || str_contains(time_part, "-")
+        },
+    }
+}
+
+/// Best-effort extract `opId` (first case-insensitive match, strict canonical hyphenated GUID).
+fn extract_op_id(raw: JsonValue) -> Option<Uuid> {
+    match json_get_ci_first(raw, "opId") {
+        Option::None => Option::None,
+        Option::Some(val) => match json_as_string(val) {
+            Option::None => Option::None,
+            Option::Some(s) => uuid_parse_d(s),
+        },
+    }
+}
+
+/// Decodes one batch element in isolation; a bad element rejects ONLY itself (SyncPush.cs:85-110).
+fn decode_raw_op(raw_opt: Option<JsonValue>) -> DecodedOp {
+    match raw_opt {
+        Option::None => DecodedOp::Invalid(
+            rejected_one(Option::None, "body", "An operation must be an object.")
+        ),
+        Option::Some(raw) => {
+            if !json_is_object(raw) {
+                DecodedOp::Invalid(
+                    rejected_one(Option::None, "body", "An operation must be an object.")
+                )
+            } else {
+                let op_id = extract_op_id(raw);
+                let missing_tz = match json_get_ci_first(raw, "editedAt") {
+                    Option::Some(v) => match json_as_string(v) {
+                        Option::Some(s) => !has_timezone(s),
+                        Option::None => false,
+                    },
+                    Option::None => false,
+                };
+                if missing_tz {
+                    DecodedOp::Invalid(
+                        rejected_one(op_id, "editedAt", "Include the time zone (Z or an offset).")
+                    )
+                } else {
+                    let parsed: Result<PushOp, JsonError> = json_decode(raw);
+                    match parsed {
+                        Result::Ok(op) => DecodedOp::Valid(op),
+                        Result::Err(err) => {
+                            let key = key_from_json_path(err.path);
+                            DecodedOp::Invalid(
+                                rejected_one(op_id, key, "The value is not valid.")
+                            )
+                        },
+                    }
+                }
+            }
+        },
+    }
+}
+
+// Only the envelope and required identifiers precede replay. Payload business
+// rules run later, after the stored-result and conflict checks.
+fn validate_op(op: PushOp) -> Map<string, List<string>> {
+    let e1 = sync_wire.require_id(no_errors(), "opId", op.op_id);
+    let e = add_if(e1, !option_is_some(op.edited_at), "editedAt", "Required.");
+    match op.op_type {
+        Option::None => map_append_list(e, "type", "Required."),
+        Option::Some(SyncOpType::UpsertManufacturer) => match op.manufacturer {
+            Option::None => map_append_list(e, "manufacturer", "Required."),
+            Option::Some(m) => sync_wire.require_id(e, "manufacturer.uid", m.uid),
+        },
+        Option::Some(SyncOpType::UpsertFood) => match op.food {
+            Option::None => map_append_list(e, "food", "Required."),
+            Option::Some(f) => sync_wire.require_id(e, "food.uid", f.uid),
+        },
+        Option::Some(SyncOpType::UpsertEntry) => match op.entry {
+            Option::None => map_append_list(e, "entry", "Required."),
+            Option::Some(d) => sync_wire.require_id(e, "entry.id", d.id),
+        },
+        Option::Some(SyncOpType::DeleteEntry) => sync_wire.require_id(e, "entryId", op.entry_id),
+        Option::Some(SyncOpType::SetFavorite) => match op.favorite {
+            Option::None => map_append_list(e, "favorite", "Required."),
+            Option::Some(fav) => sync_wire.check_favorite(e, fav),
+        },
+    }
+}
+
+/// Reuses the exact AK0/0.21 pure kernel function shared with client WASM!
+fn clamp_instant(sent: Instant, arrived: Instant) -> Instant {
+    let clamped_ticks = calcalc_core.clamp_edit_time(
+        instant_to_ticks(sent),
+        instant_to_ticks(arrived)
+    );
+    match instant_from_ticks(clamped_ticks) {
+        Result::Ok(t) => t,
+        Result::Err(_) => arrived,
+    }
+}
+
+// ===========================================================================
+// 5. Effectful Handlers & Named Declarative Routes
+// ===========================================================================
+
+/// REST favorite toggle. Clock is sampled INSIDE transaction(write) after existence check
+/// so arrival timestamp never becomes stale while waiting on the SQLite writer queue.
+/// (Note: intentionally stronger atomicity than C#'s separate AnyAsync + UPSERT.)
+handler set_food_favorite(food_id: i64, favorite: bool, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, db.read(Foods), db.write(FoodUserStates)) {
+    transaction(write) {
+        let exists = food_exists(food_id)?;
+        if !exists {
+            let detail = str_concat(
+                str_concat("Food ", i64_to_string(food_id)),
+                " does not exist."
+            );
+            Result::Ok(problem_not_found(detail, trace))
+        } else {
+            let now = clock_utc_now();
+            let _rows = upsert_favorite_lww(food_id, favorite, now, now)?;
+            Result::Ok(HttpResponse::Empty(204))
+        }
+    }
+}
+
+fn accepted(stamp: OpStamp, status: SyncOpStatus, target: Option<Uuid>) -> PushResult {
+    PushResult { op_id: Option::Some(stamp.id), status: status, errors: Option::None, merged_into: target }
+}
+
+handler apply_favorite(s: OpStamp, uid: Uuid, value: bool) -> Result<PushResult, DbError>
+in transaction(write) caps(auth.user, db.read(Foods), db.write(FoodUserStates)) {
+    match food_id_by_uid(uid)? {
+        Option::None => Result::Ok(rejected_one(Option::Some(s.id), "favorite.foodUid", "The food does not exist.")),
+        Option::Some(id) => {
+            let rows = upsert_favorite_lww(id, value, s.edited, s.arrived)?;
+            let status = if rows > 0 { SyncOpStatus::Applied } else { SyncOpStatus::Superseded };
+            Result::Ok(accepted(s, status, Option::None))
+        },
+    }
+}
+
+// Exhaustive dispatch after CheckOp. Missing ids here would be a service
+// invariant failure, not a reason to synthesize a replacement identity.
+handler dispatch_op(s: OpStamp, op: PushOp, aliases: Map<Uuid, Uuid>) -> Result<PushResult, DbError>
+in transaction(write) caps(auth.user, clock.utc, db.read(Manufacturers, Foods, Portions, Entries),
+    db.write(Manufacturers, Foods, Portions, Entries, FoodUserStates)) {
+    let bad = DbError::CorruptData("Missing validated payload");
+    match op.op_type {
+        Option::None => Result::Err(bad),
+        Option::Some(SyncOpType::UpsertManufacturer) => match op.manufacturer {
+            Option::Some(m) => match m.uid {
+                Option::Some(uid) => push_manufacturer(s, m, uid, map_get(aliases, uid)),
+                Option::None => Result::Err(bad),
+            },
+            Option::None => Result::Err(bad),
+        },
+        Option::Some(SyncOpType::UpsertFood) => match op.food {
+            Option::Some(f) => match f.uid {
+                Option::Some(uid) => push_food(s, f, uid, aliases),
+                Option::None => Result::Err(bad),
+            },
+            Option::None => Result::Err(bad),
+        },
+        Option::Some(SyncOpType::UpsertEntry) => match op.entry {
+            Option::Some(d) => match d.id {
+                Option::Some(id) => push_entry(s, d, id),
+                Option::None => Result::Err(bad),
+            },
+            Option::None => Result::Err(bad),
+        },
+        Option::Some(SyncOpType::DeleteEntry) => match op.entry_id {
+            Option::Some(id) => push_delete(s, id), Option::None => Result::Err(bad),
+        },
+        Option::Some(SyncOpType::SetFavorite) => match op.favorite {
+            Option::Some(f) => match f.food_uid {
+                Option::Some(uid) => apply_favorite(s, uid, option_or(f.is_favorite, false)),
+                Option::None => Result::Err(bad),
+            },
+            Option::None => Result::Err(bad),
+        },
+    }
+}
+
+handler apply_one_op(op: PushOp, aliases: Map<Uuid, Uuid>) -> Result<PushResult, DbError>
+in transaction(write) caps(auth.user, clock.utc, db.read(Manufacturers, Foods, Portions, Entries, SyncOps),
+    db.write(Manufacturers, Foods, Portions, Entries, FoodUserStates, SyncOps)) {
+    let errors = validate_op(op);
+    if !map_is_empty(errors) { Result::Ok(rejected_with(op.op_id, errors)) } else {
+        match op.op_id {
+            Option::None => Result::Err(DbError::CorruptData("Missing validated opId")),
+            Option::Some(id) => match find_sync_op_result(id)? {
+                Option::Some(text) => {
+                    let replay: Result<PushResult, JsonError> = json_parse(text);
+                    match replay {
+                        Result::Ok(r) => Result::Ok(r),
+                        Result::Err(_) => Result::Err(DbError::CorruptData("Invalid SyncOps.Result JSON")),
+                    }
+                },
+                Option::None => {
+                    let arrived = clock_utc_now();
+                    let s = OpStamp { id: id, edited: clamp_instant(option_or(op.edited_at, arrived), arrived), arrived: arrived };
+                    let r = dispatch_op(s, op, aliases)?;
+                    do if r.status != SyncOpStatus::Rejected { insert_sync_op(id, arrived, json_encode(r))? } else { () };
+                    Result::Ok(r)
+                },
+            },
+        }
+    }
+}
+
+struct Batch { results: Map<i64, PushResult>, aliases: Map<Uuid, Uuid> }
+
+// Index by request position, not opId. Even a replayed Merged restores the
+// alias for this batch. Rejected results occupy a slot but are never cached.
+handler apply_slot(b: Batch, index: i64, item: DecodedOp) -> Result<Batch, DbError>
+in transaction(write) caps(auth.user, clock.utc, db.read(Manufacturers, Foods, Portions, Entries, SyncOps),
+    db.write(Manufacturers, Foods, Portions, Entries, FoodUserStates, SyncOps)) {
+    match item {
+        DecodedOp::Invalid(r) => Result::Ok(Batch { results: map_set(b.results, index, r), aliases: b.aliases }),
+        DecodedOp::Valid(op) => {
+            let r = apply_one_op(op, b.aliases)?;
+            let aliases = match r.merged_into {
+                Option::Some(target) => if r.status == SyncOpStatus::Merged {
+                    match op.manufacturer {
+                        Option::Some(m) => match m.uid {
+                            Option::Some(uid) => map_set(b.aliases, uid, target), Option::None => b.aliases,
+                        },
+                        Option::None => b.aliases,
+                    }
+                } else { b.aliases },
+                Option::None => b.aliases,
+            };
+            Result::Ok(Batch { results: map_set(b.results, index, r), aliases: aliases })
+        },
+    }
+}
+
+struct Links { maker: Option<Uuid>, food: Option<Uuid>, needs_maker: Option<Uuid>, needs_food: Option<Uuid> }
+
+fn links(item: DecodedOp) -> Links {
+    let none = Links { maker: Option::None, food: Option::None, needs_maker: Option::None, needs_food: Option::None };
+    match item {
+        DecodedOp::Invalid(_) => none,
+        DecodedOp::Valid(op) => match op.op_type {
+            Option::Some(SyncOpType::UpsertManufacturer) => match op.manufacturer {
+                Option::Some(m) => Links { maker: m.uid, food: Option::None, needs_maker: Option::None, needs_food: Option::None },
+                Option::None => none,
+            },
+            Option::Some(SyncOpType::UpsertFood) => match op.food {
+                Option::Some(f) => Links { maker: Option::None, food: f.uid, needs_maker: f.manufacturer_uid, needs_food: Option::None },
+                Option::None => none,
+            },
+            Option::Some(SyncOpType::UpsertEntry) => match op.entry {
+                Option::Some(d) => Links { maker: Option::None, food: Option::None, needs_maker: Option::None, needs_food: d.food_uid },
+                Option::None => none,
+            },
+            Option::Some(SyncOpType::SetFavorite) => match op.favorite {
+                Option::Some(f) => Links { maker: Option::None, food: Option::None, needs_maker: Option::None, needs_food: f.food_uid },
+                Option::None => none,
+            },
+            _ => none,
+        },
+    }
+}
+
+fn first_pending(refs: List<Links>, done: Map<i64, PushResult>, uid: Uuid, maker: bool) -> Option<i64> {
+    for i in list_indices(refs) fold found = Option::None {
+        if option_is_some(found) || map_contains(done, i) { found } else {
+            match list_get(refs, i) {
+                Option::None => found,
+                Option::Some(r) => {
+                    let candidate = if maker { r.maker } else { r.food };
+                    if candidate == Option::Some(uid) { Option::Some(i) } else { found }
+                },
+            }
+        }
+    }
+}
+
+// The dependency graph has exactly two edges. Look ahead only for a
+// missing reference, before validation/replay, and never retry a failed
+// dependency in the same step. An existing food's later archive stays put.
+handler dependencies(b: Batch, r: Links, refs: List<Links>) -> Result<List<i64>, DbError>
+in transaction(read) caps(db.read(Manufacturers, Foods)) {
+    let food: Option<i64> = match r.needs_food {
+        Option::None => Option::None,
+        Option::Some(uid) => if option_is_some(food_id_by_uid(uid)?) { Option::None } else {
+            first_pending(refs, b.results, uid, false)
+        },
+    };
+    let maker = match food {
+        Option::None => r.needs_maker,
+        Option::Some(i) => match list_get(refs, i) { Option::None => Option::None, Option::Some(f) => f.needs_maker },
+    };
+    let before: List<i64> = match maker {
+        Option::None => [],
+        Option::Some(uid) => if map_contains(b.aliases, uid) || option_is_some(maker_by_uid(uid)?) { [] } else {
+            match first_pending(refs, b.results, uid, true) { Option::None => [], Option::Some(i) => [i] }
+        },
+    };
+    Result::Ok(match food { Option::None => before, Option::Some(i) => list_push(before, i) })
+}
+
+handler sync_push_batch(body: SyncPushBody, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, db.read(Manufacturers, Foods, Portions, Entries, SyncOps),
+    db.write(Manufacturers, Foods, Portions, Entries, FoodUserStates, SyncOps)) {
+    match body.ops {
+        Option::None => Result::Ok(field_error("ops", "Required.", trace)),
+        Option::Some(raw_ops) => {
+            if list_len(raw_ops) > 500 {
+                Result::Ok(field_error("ops", "At most 500 operations per push.", trace))
+            } else {
+                let ops = for raw in raw_ops { decode_raw_op(raw) };
+                let refs = for op in ops { links(op) };
+                let results = transaction(write) {
+                    let empty = Batch { results: map_empty(), aliases: map_empty() };
+                    let batch = for i in list_indices(refs) fold b = empty {
+                        if map_contains(b.results, i) { b } else {
+                            let before: List<i64> = match list_get(refs, i) {
+                                Option::Some(r) => dependencies(b, r, refs)?, Option::None => [],
+                            };
+                            for j in list_push(before, i) fold acc = b {
+                                match list_get(ops, j) {
+                                    Option::Some(item) => apply_slot(acc, j, item)?, Option::None => acc,
+                                }
+                            }
+                        }
+                    };
+                    Result::Ok(map_values(batch.results))
+                }?;
+                Result::Ok(ok_sync_push(results))
+            }
+        },
+    }
+}
+
+// Named routes (`{id:int}` = Int32 route constraint widened to i64)
+route set_favorite   POST   "/api/foods/{id:int}/favorite" auth(user)
+    trace(ctx) -> set_food_favorite(id, true, ctx)
+
+route clear_favorite DELETE "/api/foods/{id:int}/favorite" auth(user)
+    trace(ctx) -> set_food_favorite(id, false, ctx)
+
+route sync_push      POST   "/api/sync/push"               auth(user)
+    trace(ctx) body(body: SyncPushBody) on_body_error(map_body_error)
+    -> sync_push_batch(body, ctx)
+
+// ===========================================================================
+// 6. Manufacturers. Search, validation and error policy live in the service.
+// ===========================================================================
+
+@json(camel_case, stj_strict)
+struct ManufacturerInput { name: Option<string> }
+
+@json(camel_case, stj_strict)
+struct ManufacturerView { id: i64, name: string }
+
+struct ManufacturerRow { id: i64, name: string, archived: bool }
+
+fn normalize_search(text: string) -> string {
+    str_replace(str_to_lower(str_collapse_whitespace(text)), "ё", "е")
+}
+
+fn field_error(key: string, message: string, trace: string) -> HttpResponse {
+    let errors: Map<string, List<string>> = map_empty();
+    validation_problem(map_append_list(errors, key, message), trace)
+}
+
+fn manufacturer_name(input: ManufacturerInput, trace: string) -> Result<string, HttpResponse> {
+    let name = match input.name {
+        Option::None => "",
+        Option::Some(raw) => str_trim(raw),
+    };
+    if name == "" {
+        Result::Err(field_error("name", "Required.", trace))
+    } else if str_utf16_len(name) > 200 {
+        Result::Err(field_error("name", "At most 200 characters.", trace))
+    } else {
+        Result::Ok(name)
+    }
+}
+
+fn missing_manufacturer(id: i64, trace: string) -> HttpResponse {
+    problem_not_found(str_concat(str_concat("Manufacturer ", i64_to_string(id)), " does not exist."), trace)
+}
+
+fn duplicate_manufacturer(trace: string) -> HttpResponse {
+    problem_conflict("A manufacturer with this name already exists.", trace)
+}
+
+fn problem_conflict(detail: string, trace: string) -> HttpResponse {
+    let error = CalCalcProblem {
+        problem_type: "https://tools.ietf.org/html/rfc9110#section-15.5.10",
+        title: "Conflict", status: 409, category: "conflict",
+        detail: detail,
+        trace_id: trace,
+    };
+    HttpResponse::Json(409, "application/problem+json", json_encode(error))
+}
+
+query read search_manufacturers(q: string, page_size: i64) -> many<ManufacturerView>
+on calcalc_db(Manufacturers) scope(shared)
+sql """
+    SELECT Id, Name FROM Manufacturers
+    WHERE NOT IsArchived AND INSTR(SearchName, :q) > 0
+    ORDER BY (INSTR(SearchName, :q) = 1) DESC, Name ASC LIMIT :page_size
+"""
+
+query read manufacturer_by_key(key: string) -> optional<ManufacturerRow>
+on calcalc_db(Manufacturers) scope(shared)
+sql """SELECT Id, Name, IsArchived FROM Manufacturers WHERE SearchName = :key"""
+
+query read manufacturer_by_id(id: i64) -> optional<ManufacturerRow>
+on calcalc_db(Manufacturers) scope(shared)
+sql """SELECT Id, Name, IsArchived FROM Manufacturers WHERE Id = :id"""
+
+query read name_taken(id: i64, key: string) -> one<bool>
+on calcalc_db(Manufacturers) scope(shared)
+sql """SELECT EXISTS(SELECT 1 FROM Manufacturers WHERE SearchName = :key AND Id <> :id)"""
+
+query write insert_manufacturer(uid: Uuid, name: string, key: string, archived: bool, edited: Instant, arrived: Instant) -> affected_rows
+on calcalc_db(Manufacturers) scope(shared)
+sql """
+    INSERT INTO Manufacturers (Uid, Name, SearchName, IsArchived, EditedAt, ArrivedAt)
+    VALUES (:uid, :name, :key, :archived, :edited, :arrived)
+    ON CONFLICT (SearchName) DO NOTHING
+"""
+
+query write archive_manufacturer(id: i64, archived: bool, key: string, now: Instant) -> unit
+on calcalc_db(Manufacturers) scope(shared)
+sql """
+    UPDATE Manufacturers SET IsArchived = :archived, SearchName = :key,
+        EditedAt = :now, ArrivedAt = :now WHERE Id = :id
+"""
+
+query write rename_manufacturer(id: i64, name: string, key: string, now: Instant) -> unit
+on calcalc_db(Manufacturers) scope(shared)
+sql """
+    UPDATE Manufacturers SET Name = :name, SearchName = :key,
+        EditedAt = :now, ArrivedAt = :now WHERE Id = :id
+"""
+
+handler list_manufacturers(q: Option<string>) -> Result<HttpResponse, DbError>
+caps(auth.user, db.read(Manufacturers)) {
+    // INSTR(x, '') is 1, so the empty query returns the first page by name.
+    let key = match q { Option::Some(s) => normalize_search(s), Option::None => "" };
+    let items = search_manufacturers(key, 20)?;
+    Result::Ok(HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(items)))
+}
+
+handler existing_manufacturer(row: ManufacturerRow) -> Result<HttpResponse, DbError>
+in transaction(write) caps(clock.utc, db.write(Manufacturers)) {
+    do if row.archived {
+        archive_manufacturer(row.id, false, normalize_search(row.name), clock_utc_now())?
+    } else { () };
+    let view = ManufacturerView { id: row.id, name: row.name };
+    Result::Ok(HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(view)))
+}
+
+handler create_manufacturer(input: ManufacturerInput, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, rand.uuid, db.read(Manufacturers), db.write(Manufacturers)) {
+    match manufacturer_name(input, trace) {
+        Result::Err(error) => Result::Ok(error),
+        Result::Ok(name) => transaction(write) {
+            let key = normalize_search(name);
+            // Avoid consuming an AUTOINCREMENT id for an ordinary repeat. The
+            // unique key is also the recovery path if another insert won.
+            match manufacturer_by_key(key)? {
+                Option::Some(row) => existing_manufacturer(row),
+                Option::None => {
+                    let now = clock_utc_now();
+                    let inserted = insert_manufacturer(uuid_new_v4(), name, key, false, now, now)?;
+                    match manufacturer_by_key(key)? {
+                        Option::None => Result::Err(DbError::CorruptData("Missing inserted manufacturer")),
+                        Option::Some(row) => if inserted == 0 {
+                            existing_manufacturer(row)
+                        } else {
+                            let location = str_concat("/api/manufacturers/", i64_to_string(row.id));
+                            let view = ManufacturerView { id: row.id, name: row.name };
+                            Result::Ok(HttpResponse::Created(location, "application/json; charset=utf-8", json_encode(view)))
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
+
+handler update_manufacturer(id: i64, input: Result<ManufacturerInput, BodyDecodeError>, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, db.read(Manufacturers), db.write(Manufacturers)) {
+    // BEGIN IMMEDIATE serializes the collision check and update. Existence
+    // precedes even a malformed body, and EF does not stamp a no-op rename.
+    transaction(write) {
+        match manufacturer_by_id(id)? {
+            Option::None => Result::Ok(missing_manufacturer(id, trace)),
+            Option::Some(row) => match input {
+                Result::Err(err) => Result::Ok(map_body_error(err, trace)),
+                Result::Ok(dto) => match manufacturer_name(dto, trace) {
+                    Result::Err(error) => Result::Ok(error),
+                    Result::Ok(name) => {
+                        let key = normalize_search(name);
+                        if name_taken(id, key)? {
+                            Result::Ok(duplicate_manufacturer(trace))
+                        } else {
+                            do if name != row.name {
+                                rename_manufacturer(id, name, key, clock_utc_now())?
+                            } else { () };
+                            let view = ManufacturerView { id: id, name: name };
+                            Result::Ok(HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(view)))
+                        }
+                    },
+                },
+            },
+        }
+    }
+}
+
+handler delete_manufacturer(id: i64, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, db.read(Manufacturers), db.write(Manufacturers)) {
+    transaction(write) {
+        match manufacturer_by_id(id)? {
+            Option::None => Result::Ok(missing_manufacturer(id, trace)),
+            Option::Some(row) => {
+                do if row.archived { () } else {
+                    archive_manufacturer(id, true, normalize_search(row.name), clock_utc_now())?
+                };
+                Result::Ok(HttpResponse::Empty(204))
+            },
+        }
+    }
+}
+
+route manufacturers GET "/api/manufacturers" auth(user)
+    query(q: Option<string>) -> list_manufacturers(q)
+route manufacturer_create POST "/api/manufacturers" auth(user)
+    trace(ctx) body(input: ManufacturerInput) on_body_error(map_body_error) -> create_manufacturer(input, ctx)
+route manufacturer_update PUT "/api/manufacturers/{id:int}" auth(user)
+    trace(ctx) body(input: Result<ManufacturerInput, BodyDecodeError>) -> update_manufacturer(id, input, ctx)
+route manufacturer_delete DELETE "/api/manufacturers/{id:int}" auth(user)
+    trace(ctx) -> delete_manufacturer(id, ctx)
+
+// ===========================================================================
+// 7. Weekday targets. Only complete plans are visible. All numerical rules
+// and the Monday anchor come from the same pure kernel as the C# server.
+// ===========================================================================
+
+@json(camel_case, stj_strict)
+struct WeekdayInput {
+    monday: Option<decimal96>, tuesday: Option<decimal96>, wednesday: Option<decimal96>,
+    thursday: Option<decimal96>, friday: Option<decimal96>, saturday: Option<decimal96>,
+    sunday: Option<decimal96>,
+}
+
+@json(camel_case, stj_strict)
+struct GoalInput { days: Option<WeekdayInput>, start_date: Option<Date> }
+
+@json(camel_case, stj_strict)
+struct WeekdayView {
+    monday: decimal96, tuesday: decimal96, wednesday: decimal96, thursday: decimal96,
+    friday: decimal96, saturday: decimal96, sunday: decimal96,
+}
+
+@json(camel_case, stj_strict)
+struct GoalSettings { days: WeekdayView, weekly_kcal: decimal96, start_date: Date }
+
+@json(camel_case, stj_strict)
+struct GoalResponse { goal: Option<GoalSettings> }
+
+struct StoredGoal { plan: calcalc_core.WeekdayPlan, start_date: Date }
+
+struct GoalRow {
+    mon: Option<decimal96>, tue: Option<decimal96>, wed: Option<decimal96>, thu: Option<decimal96>,
+    fri: Option<decimal96>, sat: Option<decimal96>, sun: Option<decimal96>, start: Option<Date>,
+}
+
+query read read_goal() -> optional<GoalRow>
+on calcalc_db(Users) scope(tenant)
+sql """
+    SELECT GoalMonKcal, GoalTueKcal, GoalWedKcal, GoalThuKcal, GoalFriKcal,
+           GoalSatKcal, GoalSunKcal, GoalStartDate
+    FROM Users WHERE Id = :tenant_user AND GoalStartDate IS NOT NULL
+      AND GoalMonKcal IS NOT NULL AND GoalTueKcal IS NOT NULL AND GoalWedKcal IS NOT NULL
+      AND GoalThuKcal IS NOT NULL AND GoalFriKcal IS NOT NULL AND GoalSatKcal IS NOT NULL
+      AND GoalSunKcal IS NOT NULL
+"""
+
+query write write_goal(mon: Option<decimal96>, tue: Option<decimal96>, wed: Option<decimal96>,
+    thu: Option<decimal96>, fri: Option<decimal96>, sat: Option<decimal96>, sun: Option<decimal96>,
+    start: Option<Date>) -> affected_rows
+on calcalc_db(Users) scope(tenant)
+sql """
+    UPDATE Users SET GoalMonKcal = :mon, GoalTueKcal = :tue, GoalWedKcal = :wed,
+        GoalThuKcal = :thu, GoalFriKcal = :fri, GoalSatKcal = :sat, GoalSunKcal = :sun,
+        GoalStartDate = :start WHERE Id = :tenant_user
+"""
+
+// Used only after a presence check (SQL IS NOT NULL or check_day).
+fn checked_value(raw: Option<decimal96>) -> decimal96 {
+    match raw { Option::Some(v) => v, Option::None => 0m }
+}
+
+fn stored_goal(row: Option<GoalRow>) -> Option<StoredGoal> {
+    match row {
+        Option::None => Option::None,
+        Option::Some(r) => match r.start {
+            Option::None => Option::None,
+            Option::Some(start) => Option::Some(StoredGoal {
+                start_date: start,
+                plan: calcalc_core.WeekdayPlan {
+                    mon: checked_value(r.mon), tue: checked_value(r.tue), wed: checked_value(r.wed),
+                    thu: checked_value(r.thu), fri: checked_value(r.fri), sat: checked_value(r.sat),
+                    sun: checked_value(r.sun),
+                },
+            }),
+        },
+    }
+}
+
+fn goal_response(goal: Option<StoredGoal>) -> HttpResponse {
+    let settings: Option<GoalSettings> = match goal {
+        Option::None => Option::None,
+        Option::Some(g) => {
+            let p = g.plan;
+            Option::Some(GoalSettings {
+                days: WeekdayView {
+                    monday: p.mon, tuesday: p.tue, wednesday: p.wed, thursday: p.thu,
+                    friday: p.fri, saturday: p.sat, sunday: p.sun,
+                },
+                weekly_kcal: calcalc_core.weekly_kcal_total(p), start_date: g.start_date,
+            })
+        },
+    };
+    HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(GoalResponse { goal: settings }))
+}
+
+fn check_day(errors: Map<string, List<string>>, key: string, value: Option<decimal96>) -> Map<string, List<string>> {
+    let valid = match value {
+        Option::Some(v) => calcalc_core.valid_day_kcal(v),
+        Option::None => false,
+    };
+    if valid { errors } else {
+        map_append_list(errors, key, "Enter 0 to 10000 kcal, with at most one decimal place.")
+    }
+}
+
+fn validate_days(days: Option<WeekdayInput>) -> Result<calcalc_core.WeekdayPlan, Map<string, List<string>>> {
+    let empty: Map<string, List<string>> = map_empty();
+    match days {
+        Option::None => Result::Err(map_append_list(empty, "days", "Enter daily calorie targets.")),
+        Option::Some(d) => {
+            let e1 = check_day(empty, "days.monday", d.monday);
+            let e2 = check_day(e1, "days.tuesday", d.tuesday);
+            let e3 = check_day(e2, "days.wednesday", d.wednesday);
+            let e4 = check_day(e3, "days.thursday", d.thursday);
+            let e5 = check_day(e4, "days.friday", d.friday);
+            let e6 = check_day(e5, "days.saturday", d.saturday);
+            let errors = check_day(e6, "days.sunday", d.sunday);
+            if !map_is_empty(errors) {
+                Result::Err(errors)
+            } else {
+                let plan = calcalc_core.WeekdayPlan {
+                    mon: checked_value(d.monday), tue: checked_value(d.tuesday), wed: checked_value(d.wednesday),
+                    thu: checked_value(d.thursday), fri: checked_value(d.friday), sat: checked_value(d.saturday),
+                    sun: checked_value(d.sunday),
+                };
+                if calcalc_core.valid_weekday_plan(plan) { Result::Ok(plan) } else {
+                    Result::Err(map_append_list(errors, "days", "Weekly total must be greater than 0 kcal."))
+                }
+            }
+        },
+    }
+}
+
+fn validate_goal(input: GoalInput, trace: string) -> Result<StoredGoal, HttpResponse> {
+    let days = validate_days(input.days);
+    let start = match input.start_date {
+        Option::Some(d) => if calcalc_core.valid_goal_start(date_day_number(d)) {
+            Option::Some(d)
+        } else { Option::None },
+        Option::None => Option::None,
+    };
+    match start {
+        Option::None => {
+            let errors: Map<string, List<string>> = match days {
+                Result::Err(e) => e, Result::Ok(_) => map_empty(),
+            };
+            Result::Err(validation_problem(map_append_list(errors, "startDate", "Choose a Monday."), trace))
+        },
+        Option::Some(date) => match days {
+            Result::Err(errors) => Result::Err(validation_problem(errors, trace)),
+            Result::Ok(plan) => Result::Ok(StoredGoal { plan: plan, start_date: date }),
+        },
+    }
+}
+
+handler get_goal() -> Result<HttpResponse, DbError> caps(auth.user, db.read(Users)) {
+    Result::Ok(goal_response(stored_goal(read_goal()?)))
+}
+
+handler put_goal(input: GoalInput, trace: string) -> Result<HttpResponse, DbError> caps(auth.user, db.write(Users)) {
+    match validate_goal(input, trace) {
+        Result::Err(error) => Result::Ok(error),
+        Result::Ok(g) => transaction(write) {
+            let p = g.plan;
+            let count = write_goal(Option::Some(p.mon), Option::Some(p.tue), Option::Some(p.wed),
+                Option::Some(p.thu), Option::Some(p.fri), Option::Some(p.sat), Option::Some(p.sun),
+                Option::Some(g.start_date))?;
+            if count == 1 { Result::Ok(goal_response(Option::Some(g))) } else {
+                Result::Err(DbError::CorruptData("Missing current user"))
+            }
+        },
+    }
+}
+
+handler delete_goal() -> Result<HttpResponse, DbError> caps(auth.user, db.write(Users)) {
+    transaction(write) {
+        let count = write_goal(Option::None, Option::None, Option::None, Option::None,
+            Option::None, Option::None, Option::None, Option::None)?;
+        if count == 1 { Result::Ok(HttpResponse::Empty(204)) } else {
+            Result::Err(DbError::CorruptData("Missing current user"))
+        }
+    }
+}
+
+route calorie_goal GET "/api/calorie-goal" auth(user) -> get_goal()
+route calorie_goal_set PUT "/api/calorie-goal" auth(user)
+    trace(ctx) body(input: GoalInput) on_body_error(map_body_error) -> put_goal(input, ctx)
+route calorie_goal_clear DELETE "/api/calorie-goal" auth(user) -> delete_goal()
+
+// ===========================================================================
+// 8. Day view. Entry snapshots, live related names, totals and balance share
+// one read snapshot. Never use SQLite SUM on decimal TEXT.
+// ===========================================================================
+
+@json(camel_case, stj_strict)
+struct EntryView {
+    id: Uuid, date: Date, kind: EntryKind, food_id: Option<i64>, food_uid: Option<Uuid>,
+    food_name: string, note: Option<string>, manufacturer_name: Option<string>,
+    grams: Option<decimal96>, portion_fraction: Option<decimal96>,
+    kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96,
+    kcal_per_portion: Option<decimal96>, protein_per_portion: Option<decimal96>,
+    fat_per_portion: Option<decimal96>, carbs_per_portion: Option<decimal96>,
+    kcal_per_100g: Option<decimal96>, protein_per_100g: Option<decimal96>,
+    fat_per_100g: Option<decimal96>, carbs_per_100g: Option<decimal96>,
+}
+
+@json(camel_case, stj_strict)
+struct TotalsView { kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96 }
+
+@json(camel_case, stj_strict)
+struct CalorieGoalView {
+    weekly_kcal: decimal96, day_kcal: decimal96, start_date: Date, days_elapsed: i64,
+    planned_kcal: decimal96, actual_kcal: decimal96, delta_kcal: decimal96,
+}
+
+@json(camel_case, stj_strict)
+struct DayView {
+    date: Date, totals: TotalsView, entries: List<EntryView>, calorie_goal: Option<CalorieGoalView>,
+}
+
+query read day_entries(day: Date, quick: EntryKind) -> many<EntryView>
+on calcalc_db(Entries, Foods, Manufacturers) scope(tenant)
+sql """
+    SELECT e.Id, e.Date, e.Kind, e.FoodId, f.Uid,
+           CASE WHEN e.Kind = :quick THEN COALESCE(e.Note, 'Quick entry') ELSE e.FoodName END,
+           e.Note, m.Name, e.Grams, e.PortionFraction, e.Kcal, e.Protein, e.Fat, e.Carbs,
+           e.KcalPerPortion, e.ProteinPerPortion, e.FatPerPortion, e.CarbsPerPortion,
+           e.KcalPer100g, e.ProteinPer100g, e.FatPer100g, e.CarbsPer100g
+    FROM Entries e LEFT JOIN Foods f ON e.FoodId = f.Id
+                   LEFT JOIN Manufacturers m ON f.ManufacturerId = m.Id
+    WHERE e.UserId = :tenant_user AND e.DeletedAt IS NULL AND e.Date = :day
+    ORDER BY e.LoggedAt
+"""
+
+query read goal_kcals(start: Date, day: Date) -> many<decimal96>
+on calcalc_db(Entries) scope(tenant)
+sql """
+    SELECT Kcal FROM Entries WHERE UserId = :tenant_user AND DeletedAt IS NULL
+        AND Date >= :start AND Date <= :day
+"""
+
+fn day_totals(entries: List<EntryView>) -> TotalsView {
+    let zero = calcalc_core.NutritionValues { kcal: 0m, protein: 0m, fat: 0m, carbs: 0m };
+    let accumulated = for e in entries fold acc = zero {
+        calcalc_core.add_nutrition_totals(acc, calcalc_core.NutritionValues {
+            kcal: e.kcal, protein: e.protein, fat: e.fat, carbs: e.carbs,
+        })
+    };
+    let t = calcalc_core.finalize_day_totals(accumulated);
+    TotalsView { kcal: t.kcal, protein: t.protein, fat: t.fat, carbs: t.carbs }
+}
+
+handler day_balance(day: Date) -> Result<Option<CalorieGoalView>, DbError>
+in transaction(read) caps(auth.user, db.read(Users, Entries)) {
+    match stored_goal(read_goal()?) {
+        Option::None => Result::Ok(Option::None),
+        Option::Some(g) => {
+            let start = date_day_number(g.start_date);
+            let today = date_day_number(day);
+            if !calcalc_core.goal_active(start, today) {
+                Result::Ok(Option::None)
+            } else {
+                let amounts = goal_kcals(g.start_date, day)?;
+                let actual = for kcal in amounts fold acc = 0m { acc + kcal };
+                let b = calcalc_core.goal_balance(g.plan, start, today, actual);
+                Result::Ok(Option::Some(CalorieGoalView {
+                    weekly_kcal: b.weekly_kcal, day_kcal: b.day_kcal, start_date: g.start_date,
+                    days_elapsed: b.days_elapsed, planned_kcal: b.planned_kcal,
+                    actual_kcal: actual, delta_kcal: b.delta_kcal,
+                }))
+            }
+        },
+    }
+}
+
+handler get_day(date: string, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, db.read(Entries, Foods, Manufacturers, Users)) {
+    match date_parse_iso(date) {
+        Result::Err(_) => Result::Ok(field_error("date", "Use the format yyyy-MM-dd.", trace)),
+        Result::Ok(day) => transaction(read) {
+            let entries = day_entries(day, EntryKind::Quick)?;
+            let view = DayView {
+                date: day, totals: day_totals(entries), entries: entries, calorie_goal: day_balance(day)?,
+            };
+            Result::Ok(HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(view)))
+        },
+    }
+}
+
+route day GET "/api/days/{date:string}" auth(user) trace(ctx) -> get_day(date, ctx)
+
+// ===========================================================================
+// 9. Foods: shared catalogue, personalized search and views.
+// ===========================================================================
+
+@json(camel_case, stj_strict, quoted_numbers)
+struct PortionInput { @json(int32) id: Option<i64>, name: Option<string>, grams: Option<decimal96> }
+
+@json(camel_case, stj_strict, quoted_numbers)
+struct FoodInput {
+    name: Option<string>, @json(int32) manufacturer_id: Option<i64>, basis: Option<NutritionBasis>,
+    kcal: Option<decimal96>, protein: Option<decimal96>, fat: Option<decimal96>, carbs: Option<decimal96>,
+    standard_portion_grams: Option<decimal96>, @json(default_false) is_favorite: bool,
+    source: Option<FoodSource>, portions: Option<List<Option<PortionInput>>>, barcode: Option<string>,
+}
+
+@json(camel_case, stj_strict)
+struct PortionView { id: i64, name: string, grams: decimal96 }
+
+struct FoodRow {
+    id: i64, name: string, manufacturer_id: Option<i64>, manufacturer_name: Option<string>,
+    favorite: Option<bool>, basis: NutritionBasis, kcal: decimal96, protein: decimal96, fat: decimal96,
+    carbs: decimal96, weight: Option<decimal96>, source: FoodSource, archived: bool, barcode: Option<string>,
+}
+
+@json(camel_case, stj_strict)
+struct FoodSearchItem {
+    id: i64, name: string, manufacturer_id: Option<i64>, manufacturer_name: Option<string>,
+    is_favorite: bool, basis: NutritionBasis, kcal: decimal96, protein: decimal96, fat: decimal96,
+    carbs: decimal96, standard_portion_grams: Option<decimal96>, portions: List<PortionView>, barcode: Option<string>,
+}
+
+@json(camel_case, stj_strict)
+struct FoodView {
+    id: i64, name: string, manufacturer_id: Option<i64>, manufacturer_name: Option<string>,
+    is_favorite: bool, basis: NutritionBasis, kcal: decimal96, protein: decimal96, fat: decimal96,
+    carbs: decimal96, standard_portion_grams: Option<decimal96>, portions: List<PortionView>,
+    source: FoodSource, is_archived: bool, barcode: Option<string>,
+}
+
+query read food_by_id(id: i64) -> optional<FoodRow>
+on calcalc_db(Foods, Manufacturers, FoodUserStates) scope(tenant)
+sql """
+    SELECT f.Id, f.Name, f.ManufacturerId, m.Name, s.IsFavorite, f.Basis,
+           f.Kcal, f.Protein, f.Fat, f.Carbs, f.StandardPortionGrams, f.Source, f.IsArchived, f.Barcode
+    FROM Foods f LEFT JOIN Manufacturers m ON m.Id = f.ManufacturerId
+                 LEFT JOIN FoodUserStates s ON s.UserId = :tenant_user AND s.FoodId = f.Id
+    WHERE f.Id = :id
+"""
+
+query read food_portions(id: i64) -> many<PortionView>
+on calcalc_db(Portions) scope(shared)
+sql """SELECT Id, Name, Grams FROM Portions WHERE FoodId = :id ORDER BY Id"""
+
+// One ordered page: the CASE puts exact readings first in Id order (no duplicates),
+// then all other matches have the same sort key. INSTR treats % and _ literally.
+query read search_foods(q: string, code: Option<string>, other: Option<string>, page_size: i64) -> many<FoodRow>
+on calcalc_db(Foods, Manufacturers, FoodUserStates) scope(tenant)
+sql """
+    SELECT f.Id, f.Name, f.ManufacturerId, m.Name, s.IsFavorite, f.Basis,
+           f.Kcal, f.Protein, f.Fat, f.Carbs, f.StandardPortionGrams, f.Source, f.IsArchived, f.Barcode
+    FROM Foods f LEFT JOIN Manufacturers m ON m.Id = f.ManufacturerId
+                 LEFT JOIN FoodUserStates s ON s.UserId = :tenant_user AND s.FoodId = f.Id
+    WHERE NOT f.IsArchived AND (f.Barcode = :code OR f.Barcode = :other
+        OR INSTR(f.SearchName, :q) > 0 OR INSTR(m.SearchName, :q) > 0)
+    ORDER BY CASE WHEN f.Barcode = :code OR f.Barcode = :other THEN 0 ELSE 1 END,
+             CASE WHEN f.Barcode = :code OR f.Barcode = :other THEN f.Id ELSE 0 END,
+             CASE WHEN s.IsFavorite THEN 1 ELSE 0 END DESC, (INSTR(f.SearchName, :q) = 1) DESC,
+             COALESCE(s.UseCount, 0) DESC, s.LastUsedAt DESC, f.Name, f.Id
+    LIMIT :page_size
+"""
+
+fn search_item(r: FoodRow, portions: List<PortionView>) -> FoodSearchItem {
+    FoodSearchItem {
+        id: r.id, name: r.name, manufacturer_id: r.manufacturer_id, manufacturer_name: r.manufacturer_name,
+        is_favorite: option_or(r.favorite, false), basis: r.basis, kcal: r.kcal, protein: r.protein,
+        fat: r.fat, carbs: r.carbs, standard_portion_grams: r.weight, portions: portions, barcode: r.barcode,
+    }
+}
+
+fn food_response(r: FoodRow, portions: List<PortionView>, created: bool) -> HttpResponse {
+    let view = FoodView {
+        id: r.id, name: r.name, manufacturer_id: r.manufacturer_id, manufacturer_name: r.manufacturer_name,
+        is_favorite: option_or(r.favorite, false), basis: r.basis, kcal: r.kcal, protein: r.protein,
+        fat: r.fat, carbs: r.carbs, standard_portion_grams: r.weight, portions: portions,
+        source: r.source, is_archived: r.archived, barcode: r.barcode,
+    };
+    if created {
+        HttpResponse::Created(str_concat("/api/foods/", i64_to_string(r.id)), "application/json; charset=utf-8", json_encode(view))
+    } else { HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(view)) }
+}
+
+fn missing_food(id: i64, trace: string) -> HttpResponse {
+    problem_not_found(str_concat(str_concat("Food ", i64_to_string(id)), " does not exist."), trace)
+}
+
+handler list_foods(q: Option<string>, limit: Option<string>, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, db.read(Foods, Manufacturers, FoodUserStates, Portions)) {
+    let raw = option_or(limit, "");
+    let parsed: Option<i64> = if raw == "" { Option::Some(20) } else { int32_parse(raw) };
+    match parsed {
+        Option::None => Result::Ok(field_error("limit", "Must be a whole number.", trace)),
+        Option::Some(n) => transaction(read) {
+            let take = if n < 1 { 1 } else if n > 50 { 50 } else { n };
+            let text = option_or(q, "");
+            let codes = barcodes.read(text);
+            let rows = search_foods(normalize_search(text), codes.code, codes.other, take)?;
+            let items = for r in rows { search_item(r, food_portions(r.id)?) };
+            Result::Ok(HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(items)))
+        },
+    }
+}
+
+handler get_food(id: i64, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, db.read(Foods, Manufacturers, FoodUserStates, Portions)) {
+    transaction(read) {
+        match food_by_id(id)? {
+            Option::None => Result::Ok(missing_food(id, trace)),
+            Option::Some(r) => Result::Ok(food_response(r, food_portions(id)?, false)),
+        }
+    }
+}
+
+route foods GET "/api/foods" auth(user) trace(ctx) query(q: Option<string>, limit: Option<string>)
+    -> list_foods(q, limit, ctx)
+route food GET "/api/foods/{id:int}" auth(user) trace(ctx) on_path_error(bad_route) -> get_food(id, ctx)
+
+@json(camel_case, stj_strict)
+struct RouteProblem { @json("type") problem_type: string, title: string, status: i64, trace_id: string, category: string }
+
+fn bad_route(trace: string) -> HttpResponse {
+    let problem = RouteProblem { problem_type: "https://tools.ietf.org/html/rfc9110#section-15.5.5",
+        title: "Not Found", status: 404, trace_id: trace, category: "not_found" };
+    HttpResponse::Json(404, "application/problem+json", json_encode(problem))
+}
+
+// ===========================================================================
+// 10. Food validation, shared by POST, PUT and inline entry creation.
+// ===========================================================================
+
+fn no_errors() -> Map<string, List<string>> { map_empty() }
+
+fn add_if(e: Map<string, List<string>>, invalid: bool, key: string, message: string) -> Map<string, List<string>> {
+    if invalid { map_append_list(e, key, message) } else { e }
+}
+
+fn check_name(e: Map<string, List<string>>, key: string, name: string, size: i64) -> Map<string, List<string>> {
+    if name == "" { map_append_list(e, key, "Required.") } else {
+        add_if(e, str_utf16_len(name) > size, key, str_concat(str_concat("At most ", i64_to_string(size)), " characters."))
+    }
+}
+
+fn check_grams(e: Map<string, List<string>>, key: string, grams: decimal96) -> Map<string, List<string>> {
+    match calcalc_core.validate_grams(grams) {
+        0 => e,
+        1 => map_append_list(e, key, "Must be more than 0 and at most 5000 g."),
+        _ => map_append_list(e, key, "At most 1 decimal place."),
+    }
+}
+
+fn check_nutrient(e: Map<string, List<string>>, key: string, value: Option<decimal96>) -> Map<string, List<string>> {
+    match value {
+        Option::None => map_append_list(e, key, "Required."),
+        Option::Some(v) => match calcalc_core.validate_nutrition_value(v) {
+            0 => e,
+            1 => map_append_list(e, key, "Must not be negative."),
+            _ => map_append_list(e, key, "At most 1 decimal place."),
+        },
+    }
+}
+
+fn printed_values(d: FoodInput) -> calcalc_core.NutritionValues {
+    calcalc_core.NutritionValues {
+        kcal: checked_value(d.kcal), protein: checked_value(d.protein), fat: checked_value(d.fat), carbs: checked_value(d.carbs),
+    }
+}
+
+fn check_food_values(d: FoodInput, prefix: string, errors: Map<string, List<string>>) -> Map<string, List<string>> {
+    let kcal = str_concat(prefix, "kcal");
+    let protein = str_concat(prefix, "protein");
+    let fat = str_concat(prefix, "fat");
+    let carbs = str_concat(prefix, "carbs");
+    let weight = str_concat(prefix, "standardPortionGrams");
+    let e1 = check_nutrient(errors, kcal, d.kcal);
+    let e2 = check_nutrient(e1, protein, d.protein);
+    let e3 = check_nutrient(e2, fat, d.fat);
+    let e4 = check_nutrient(e3, carbs, d.carbs);
+    let e = match d.standard_portion_grams {
+        Option::None => e4, Option::Some(g) => check_grams(e4, weight, g),
+    };
+    let per_portion = d.basis == Option::Some(NutritionBasis::PerPortion);
+    if !option_is_some(d.basis) || calcalc_core.is_portion_only(per_portion, option_is_some(d.standard_portion_grams))
+        || map_contains(e, weight) || map_contains(e, kcal) || map_contains(e, protein)
+        || map_contains(e, fat) || map_contains(e, carbs) { e } else {
+        check_limits(e, printed_values(d), per_portion, checked_value(d.standard_portion_grams), kcal, protein, fat, carbs)
+    }
+}
+
+fn check_limits(e: Map<string, List<string>>, values: calcalc_core.NutritionValues, per_portion: bool, grams: decimal96,
+    kcal: string, protein: string, fat: string, carbs: string) -> Map<string, List<string>> {
+    let limits = calcalc_core.check_per100g_limits(values, per_portion, grams);
+    let k = add_if(e, limits.kcal_over, kcal, "At most 950 kcal per 100 g.");
+    let msg = "Protein, fat and carbs together are at most 100 g per 100 g.";
+    if limits.macros_over {
+        map_append_list(map_append_list(map_append_list(k, protein, msg), fat, msg), carbs, msg)
+    } else { k }
+}
+
+struct PortionCheck {
+    index: i64, names: Map<string, bool>, ids: Map<i64, bool>, errors: Map<string, List<string>>,
+}
+
+fn check_portions(items: List<Option<PortionInput>>, previous: List<PortionView>, check_ids: bool,
+    prefix: string, errors: Map<string, List<string>>) -> Map<string, List<string>> {
+    let owned: Map<i64, bool> = for p in previous fold ids = map_empty() { map_set(ids, p.id, true) };
+    let start = PortionCheck { index: 0, names: map_empty(), ids: map_empty(), errors: errors };
+    let result = for item in items fold acc = start {
+        let path = str_concat(str_concat(prefix, "portions["), str_concat(i64_to_string(acc.index), "]"));
+        match item {
+            Option::None => PortionCheck { index: acc.index + 1, names: acc.names, ids: acc.ids,
+                errors: map_append_list(acc.errors, path, "Required.") },
+            Option::Some(p) => {
+                let name = str_trim(option_or(p.name, ""));
+                let key = str_concat(path, ".name");
+                let canonical = normalize_search(name);
+                let e1 = check_name(acc.errors, key, name, 50);
+                let e2 = add_if(e1, !map_contains(e1, key) && map_contains(acc.names, canonical), key,
+                    "A portion with this name already exists for the food.");
+                let e3 = match p.grams {
+                    Option::None => map_append_list(e2, str_concat(path, ".grams"), "Required."),
+                    Option::Some(g) => check_grams(e2, str_concat(path, ".grams"), g),
+                };
+                let id = option_or(p.id, 0);
+                let bad_id = check_ids && option_is_some(p.id) && (!map_contains(owned, id) || map_contains(acc.ids, id));
+                PortionCheck {
+                    index: acc.index + 1,
+                    names: if map_contains(e1, key) { acc.names } else { map_set(acc.names, canonical, true) },
+                    ids: if option_is_some(p.id) { map_set(acc.ids, id, true) } else { acc.ids },
+                    errors: add_if(e3, bad_id, str_concat(path, ".id"), "The portion does not exist for this food."),
+                }
+            },
+        }
+    };
+    result.errors
+}
+
+struct BarcodeOwner { name: string, maker: Option<string> }
+
+query read barcode_owner(code: string, current: Option<i64>) -> optional<BarcodeOwner>
+on calcalc_db(Foods, Manufacturers) scope(shared)
+sql """
+    SELECT f.Name, m.Name FROM Foods f LEFT JOIN Manufacturers m ON f.ManufacturerId = m.Id
+    WHERE f.Barcode = :code AND NOT f.IsArchived AND f.Id IS NOT :current
+"""
+
+handler check_food(d: FoodInput, prefix: string, current: Option<FoodRow>, previous: List<PortionView>,
+    check_refs: bool, errors: Map<string, List<string>>) -> Result<Map<string, List<string>>, DbError>
+in transaction(read) caps(db.read(Foods, Manufacturers)) {
+    let name = str_trim(option_or(d.name, ""));
+    let e1 = check_name(errors, str_concat(prefix, "name"), name, 200);
+    let reading = barcodes.read(option_or(d.barcode, ""));
+    let barcode_key = str_concat(prefix, "barcode");
+    let e2 = match reading.error { Option::None => e1, Option::Some(msg) => map_append_list(e1, barcode_key, msg) };
+    let e3 = add_if(e2, !option_is_some(d.basis), str_concat(prefix, "basis"), "Required.");
+    let e4 = add_if(e3, !option_is_some(d.source), str_concat(prefix, "source"), "Required.");
+    let e5 = check_food_values(d, prefix, e4);
+    let e6 = check_portions(option_or(d.portions, []), previous, check_refs, prefix, e5);
+    let key = str_concat(prefix, "manufacturerId");
+    let e7 = if !check_refs { e6 } else {
+        match d.manufacturer_id {
+            Option::None => e6,
+            Option::Some(id) => match manufacturer_by_id(id)? {
+                Option::None => map_append_list(e6, key, "The manufacturer does not exist."),
+                Option::Some(m) => {
+                    let kept = match current { Option::Some(f) => f.manufacturer_id == d.manufacturer_id, Option::None => false };
+                    add_if(e6, m.archived && !kept, key, "The manufacturer is archived.")
+                },
+            },
+        }
+    };
+    // Both the preflight collision and a raced IX_Foods_Barcode violation are
+    // ValidationProblem (400) in FoodEndpoints.cs. BEGIN IMMEDIATE closes the race.
+    let archived = match current { Option::Some(f) => f.archived, Option::None => false };
+    let exclude: Option<i64> = match current { Option::Some(f) => Option::Some(f.id), Option::None => Option::None };
+    if !check_refs || archived { Result::Ok(e7) } else { check_barcode(reading.code, exclude, barcode_key, e7) }
+}
+
+handler check_barcode(normalized: Option<string>, exclude: Option<i64>, barcode_key: string, errors: Map<string, List<string>>)
+    -> Result<Map<string, List<string>>, DbError>
+in transaction(read) caps(db.read(Foods, Manufacturers)) {
+    match normalized {
+        Option::None => Result::Ok(errors),
+        Option::Some(code) => match barcode_owner(code, exclude)? {
+            Option::None => Result::Ok(errors),
+            Option::Some(owner) => {
+                let label = match owner.maker {
+                    Option::None => owner.name, Option::Some(m) => str_concat(str_concat(owner.name, " · "), m),
+                };
+                Result::Ok(map_append_list(errors, barcode_key, str_concat(label, " already has this barcode")))
+            },
+        },
+    }
+}
+
+query write insert_food(uid: Uuid, name: string, key: string, maker: Option<i64>, basis: NutritionBasis,
+    kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96, weight: Option<decimal96>,
+    source: FoodSource, code: Option<string>, archived: bool, now: Instant, edited: Instant, arrived: Instant) -> unit
+on calcalc_db(Foods) scope(shared)
+sql """
+    INSERT INTO Foods (Uid, Name, SearchName, ManufacturerId, Basis, Kcal, Protein, Fat, Carbs,
+        StandardPortionGrams, Source, Barcode, IsArchived, CreatedAt, UpdatedAt, EditedAt, ArrivedAt)
+    VALUES (:uid, :name, :key, :maker, :basis, :kcal, :protein, :fat, :carbs,
+        :weight, :source, :code, :archived, :now, :now, :edited, :arrived)
+"""
+
+query write replace_food(id: i64, name: string, key: string, maker: Option<i64>, basis: NutritionBasis,
+    kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96, weight: Option<decimal96>,
+    source: FoodSource, code: Option<string>, archived: bool, now: Instant, edited: Instant, arrived: Instant) -> unit
+on calcalc_db(Foods) scope(shared)
+sql """
+    UPDATE Foods SET Name = :name, SearchName = :key, ManufacturerId = :maker, Basis = :basis,
+        Kcal = :kcal, Protein = :protein, Fat = :fat, Carbs = :carbs, StandardPortionGrams = :weight,
+        Source = :source, Barcode = :code, IsArchived = :archived, UpdatedAt = :now,
+        EditedAt = :edited, ArrivedAt = :arrived WHERE Id = :id
+"""
+
+query write archive_food(id: i64, key: string, archived: bool, now: Instant) -> unit
+on calcalc_db(Foods) scope(shared)
+sql """
+    UPDATE Foods SET IsArchived = :archived, SearchName = :key, UpdatedAt = :now,
+        EditedAt = :now, ArrivedAt = :now WHERE Id = :id
+"""
+
+query write add_portion(food: i64, uid: Uuid, name: string, grams: decimal96) -> unit
+on calcalc_db(Portions) scope(shared)
+sql """INSERT INTO Portions (FoodId, Uid, Name, Grams) VALUES (:food, :uid, :name, :grams)"""
+
+query write edit_portion(food: i64, id: i64, name: string, grams: decimal96) -> unit
+on calcalc_db(Portions) scope(shared)
+sql """UPDATE Portions SET Name = :name, Grams = :grams WHERE Id = :id AND FoodId = :food"""
+
+query write remove_portion(food: i64, id: i64) -> unit
+on calcalc_db(Portions) scope(shared)
+sql """DELETE FROM Portions WHERE Id = :id AND FoodId = :food"""
+
+// Retain Uids, do not fire sync triggers for unchanged rows. A portion-only
+// modification also stamps the parent once, just as CalCalcDbContext.Stamp does.
+handler apply_portions(food: i64, items: List<Option<PortionInput>>, previous: List<PortionView>) -> Result<bool, DbError>
+in transaction(write) caps(rand.uuid, db.write(Portions)) {
+    let kept: Map<i64, PortionInput> = for item in items fold ids = map_empty() {
+        match item {
+            Option::None => ids,
+            Option::Some(p) => match p.id { Option::None => ids, Option::Some(id) => map_set(ids, id, p) },
+        }
+    };
+    let modified = for old in previous fold changed = false {
+        match map_get(kept, old.id) {
+            Option::None => { do remove_portion(food, old.id)?; true },
+            Option::Some(p) => {
+                let name = str_trim(option_or(p.name, ""));
+                let g = checked_value(p.grams);
+                if name == old.name && g == old.grams { changed } else {
+                    do edit_portion(food, old.id, name, g)?;
+                    true
+                }
+            },
+        }
+    };
+    let any_change = for item in items fold changed = modified {
+        match item {
+            Option::None => changed,
+            Option::Some(p) => if option_is_some(p.id) { changed } else {
+                do add_portion(food, uuid_new_v4(), str_trim(option_or(p.name, "")), checked_value(p.grams))?;
+                true
+            },
+        }
+    };
+    Result::Ok(any_change)
+}
+
+// Only called after check_food has validated every required value and reference.
+handler save_food(d: FoodInput, current: Option<FoodRow>, previous: List<PortionView>, now: Instant) -> Result<i64, DbError>
+in transaction(write) caps(rand.uuid, db.read(Foods), db.write(Foods, Portions)) {
+    let name = str_trim(option_or(d.name, ""));
+    let key = normalize_search(name);
+    let code = barcodes.read(option_or(d.barcode, "")).code;
+    let basis = option_or(d.basis, NutritionBasis::Per100g);
+    let source = option_or(d.source, FoodSource::Manual);
+    let v = printed_values(d);
+    match current {
+        Option::None => {
+            let uid = uuid_new_v4();
+            do insert_food(uid, name, key, d.manufacturer_id, basis, v.kcal, v.protein, v.fat, v.carbs,
+                d.standard_portion_grams, source, code, false, now, now, now)?;
+            match food_id_by_uid(uid)? {
+                Option::None => Result::Err(DbError::CorruptData("Missing inserted food")),
+                Option::Some(id) => Result::Ok(id),
+            }
+        },
+        Option::Some(f) => {
+            let changed = apply_portions(f.id, option_or(d.portions, []), previous)?;
+            do if changed || f.name != name || f.manufacturer_id != d.manufacturer_id || f.basis != basis
+                || f.kcal != v.kcal || f.protein != v.protein || f.fat != v.fat || f.carbs != v.carbs
+                || f.weight != d.standard_portion_grams || f.source != source || f.barcode != code {
+                replace_food(f.id, name, key, d.manufacturer_id, basis, v.kcal, v.protein, v.fat, v.carbs,
+                    d.standard_portion_grams, source, code, f.archived, now, now, now)?
+            } else { () };
+            Result::Ok(f.id)
+        },
+    }
+}
+
+handler favorite_now(id: i64, favorite: bool) -> Result<unit, DbError>
+in transaction(write) caps(auth.user, clock.utc, db.write(FoodUserStates)) {
+    let now = clock_utc_now();
+    let _rows = upsert_favorite_lww(id, favorite, now, now)?;
+    Result::Ok(())
+}
+
+handler write_food(d: FoodInput, current: Option<FoodRow>, trace: string) -> Result<HttpResponse, DbError>
+in transaction(write) caps(auth.user, clock.utc, rand.uuid, db.read(Foods, Manufacturers, FoodUserStates, Portions),
+    db.write(Foods, Portions, FoodUserStates)) {
+    let previous: List<PortionView> = match current { Option::None => [], Option::Some(f) => food_portions(f.id)? };
+    let errors = check_food(d, "", current, previous, true, no_errors())?;
+    if !map_is_empty(errors) { Result::Ok(validation_problem(errors, trace)) } else {
+        let id = save_food(d, current, previous, clock_utc_now())?;
+        do if !option_is_some(current) {
+            let _added = apply_portions(id, option_or(d.portions, []), [])?;
+            ()
+        } else { () };
+        do if d.is_favorite || option_is_some(current) { favorite_now(id, d.is_favorite)? } else { () };
+        match food_by_id(id)? {
+            Option::None => Result::Err(DbError::CorruptData("Missing saved food")),
+            Option::Some(r) => Result::Ok(food_response(r, food_portions(id)?, !option_is_some(current))),
+        }
+    }
+}
+
+handler create_food(d: FoodInput, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, rand.uuid, db.read(Foods, Manufacturers, FoodUserStates, Portions),
+    db.write(Foods, Portions, FoodUserStates)) {
+    transaction(write) { write_food(d, Option::None, trace) }
+}
+
+handler update_food(id: i64, input: Result<FoodInput, BodyDecodeError>, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, rand.uuid, db.read(Foods, Manufacturers, FoodUserStates, Portions),
+    db.write(Foods, Portions, FoodUserStates)) {
+    transaction(write) {
+        match food_by_id(id)? {
+            Option::None => Result::Ok(missing_food(id, trace)),
+            Option::Some(f) => match input {
+                Result::Err(err) => Result::Ok(map_body_error(err, trace)),
+                Result::Ok(d) => write_food(d, Option::Some(f), trace),
+            },
+        }
+    }
+}
+
+handler delete_food(id: i64, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, db.read(Foods, Manufacturers, FoodUserStates), db.write(Foods)) {
+    transaction(write) {
+        match food_by_id(id)? {
+            Option::None => Result::Ok(missing_food(id, trace)),
+            Option::Some(f) => {
+                do if f.archived { () } else { archive_food(id, normalize_search(f.name), true, clock_utc_now())? };
+                Result::Ok(HttpResponse::Empty(204))
+            },
+        }
+    }
+}
+
+route food_create POST "/api/foods" auth(user) trace(ctx)
+    body(input: FoodInput) on_body_error(map_body_error) -> create_food(input, ctx)
+route food_update PUT "/api/foods/{id:int}" auth(user) trace(ctx) on_path_error(bad_route)
+    body(input: Result<FoodInput, BodyDecodeError>) -> update_food(id, input, ctx)
+route food_delete DELETE "/api/foods/{id:int}" auth(user) trace(ctx) on_path_error(bad_route) -> delete_food(id, ctx)
+
+// ===========================================================================
+// 11. Entries. Client identity, amounts, immutable nutrition snapshots.
+// ===========================================================================
+
+@json(camel_case, stj_strict, quoted_numbers)
+struct QuickInput {
+    kcal: Option<decimal96>, protein: Option<decimal96>, fat: Option<decimal96>, carbs: Option<decimal96>, note: Option<string>,
+}
+
+@json(camel_case, stj_strict, quoted_numbers)
+struct EntryCreate {
+    id: Option<Uuid>, date: Option<Date>, @json(int32) food_id: Option<i64>, new_food: Option<FoodInput>,
+    grams: Option<decimal96>, portion_fraction: Option<decimal96>, quick: Option<QuickInput>,
+}
+
+@json(camel_case, stj_strict, quoted_numbers)
+struct EntryUpdate {
+    date: Option<Date>, grams: Option<decimal96>, portion_fraction: Option<decimal96>, quick: Option<QuickInput>,
+}
+
+struct Amount {
+    grams: Option<decimal96>, fraction: Option<decimal96>, note: Option<string>, totals: calcalc_core.NutritionValues,
+}
+
+struct Snapshot { kcal: Option<decimal96>, protein: Option<decimal96>, fat: Option<decimal96>, carbs: Option<decimal96> }
+
+fn check_macro(e: Map<string, List<string>>, key: string, value: Option<decimal96>) -> Map<string, List<string>> {
+    match calcalc_core.validate_quick_macro(option_or(value, 0m)) {
+        0 => e,
+        1 => map_append_list(e, key, "Must not be negative."),
+        2 => map_append_list(e, key, "At most 1000."),
+        _ => map_append_list(e, key, "At most 1 decimal place."),
+    }
+}
+
+fn check_quick(e: Map<string, List<string>>, q: QuickInput, prefix: string) -> Map<string, List<string>> {
+    let key = str_concat(prefix, "kcal");
+    let e1 = match q.kcal {
+        Option::None => map_append_list(e, key, "Required."),
+        Option::Some(k) => match calcalc_core.validate_quick_kcal(k) {
+            0 => e,
+            1 => map_append_list(e, key, "Must be more than 0 and at most 10000."),
+            _ => map_append_list(e, key, "At most 1 decimal place."),
+        },
+    };
+    let e2 = check_macro(e1, str_concat(prefix, "protein"), q.protein);
+    let e3 = check_macro(e2, str_concat(prefix, "fat"), q.fat);
+    let e4 = check_macro(e3, str_concat(prefix, "carbs"), q.carbs);
+    add_if(e4, str_utf16_len(str_trim(option_or(q.note, ""))) > 200, str_concat(prefix, "note"), "At most 200 characters.")
+}
+
+fn check_amount(e: Map<string, List<string>>, grams: Option<decimal96>, fraction: Option<decimal96>,
+    quick: bool, creating: bool) -> Map<string, List<string>> {
+    match calcalc_core.validate_entry_amount_presence(option_is_some(grams), option_is_some(fraction), quick, creating) {
+        1 => map_append_list(e, "grams", "A quick entry has no grams or portion fraction."),
+        2 => map_append_list(e, "grams", "Send only one of grams and portionFraction."),
+        3 => map_append_list(e, "grams", "Send one of grams and portionFraction."),
+        _ => {
+            let e1 = match grams { Option::None => e, Option::Some(g) => check_grams(e, "grams", g) };
+            match fraction {
+                Option::None => e1,
+                Option::Some(f) => add_if(e1, calcalc_core.validate_portion_fraction(f) != 0,
+                    "portionFraction", "Must be more than 0 and at most 10."),
+            }
+        },
+    }
+}
+
+fn converted_error(e: Map<string, List<string>>, grams: decimal96) -> Map<string, List<string>> {
+    // Interpolated C# messages use the server's ru-RU decimal separator;
+    // this does not change the invariant JSON and SQLite wire formats.
+    let msg = str_concat("This fraction gives ", str_replace(decimal_to_string(grams), ".", ","));
+    map_append_list(e, "portionFraction", str_concat(msg, " g; the amount must be more than 0 and at most 5000 g."))
+}
+
+fn food_amount_errors(e: Map<string, List<string>>, per_portion: bool, weight: Option<decimal96>,
+    d: EntryCreate) -> Map<string, List<string>> {
+    if map_contains(e, "grams") || map_contains(e, "portionFraction") { e } else {
+        let decision = calcalc_core.check_entry_amount_for_food(per_portion, option_is_some(weight), checked_value(weight),
+            option_is_some(d.grams), option_is_some(d.portion_fraction), checked_value(d.portion_fraction));
+        match decision.code {
+            0 => e,
+            1 => map_append_list(e, "grams", "This food has no weight; enter the amount as a portion fraction."),
+            2 => map_append_list(e, "portionFraction", "The food has no standard portion weight."),
+            _ => converted_error(e, decision.computed_grams),
+        }
+    }
+}
+
+fn update_errors(r: EntryView, weight: Option<decimal96>, d: EntryUpdate) -> Map<string, List<string>> {
+    let e1 = add_if(no_errors(), !option_is_some(d.date), "date", "Required.");
+    let e2 = check_amount(e1, d.grams, d.portion_fraction, false, false);
+    let e = match d.quick { Option::None => e2, Option::Some(q) => check_quick(e2, q, "quick.") };
+    if !map_is_empty(e) { e } else {
+        let has_kcal = match d.quick { Option::None => false, Option::Some(q) => option_is_some(q.kcal) };
+        let decision = calcalc_core.check_entry_update_policy(r.kind == EntryKind::Quick, option_is_some(r.grams),
+            option_is_some(weight), checked_value(weight), option_is_some(d.grams), option_is_some(d.portion_fraction),
+            checked_value(d.portion_fraction), option_is_some(d.quick), has_kcal);
+        match decision.code {
+            0 => e,
+            1 => map_append_list(e, "grams", "A quick entry has no grams or portion fraction."),
+            2 => map_append_list(e, "quick.kcal", "Required."),
+            3 => map_append_list(e, "quick", "This entry has a food; quick values are only for a quick entry."),
+            4 => map_append_list(e, "grams", "This entry is logged in portions and has no weight; enter a portion fraction."),
+            5 => map_append_list(e, "portionFraction", "The food has no standard portion weight."),
+            _ => converted_error(e, decision.computed_grams),
+        }
+    }
+}
+
+fn quick_amount(q: QuickInput) -> Amount {
+    let note = str_trim(option_or(q.note, ""));
+    Amount { note: if note == "" { Option::None } else { Option::Some(note) }, grams: Option::None, fraction: Option::None,
+        totals: calcalc_core.NutritionValues { kcal: checked_value(q.kcal), protein: option_or(q.protein, 0m),
+            fat: option_or(q.fat, 0m), carbs: option_or(q.carbs, 0m) } }
+}
+
+// Both creates and updates go through the same arithmetic, but the caller of
+// an update supplies the original, already rounded snapshot, never today's label.
+fn food_amount(snapshot: calcalc_core.NutritionValues, portion_only: bool, weight: Option<decimal96>,
+    grams: Option<decimal96>, fraction: Option<decimal96>) -> Amount {
+    if portion_only {
+        Amount { note: Option::None, grams: Option::None, fraction: fraction,
+            totals: calcalc_core.for_portion_fraction(snapshot, checked_value(fraction)) }
+    } else {
+        let g = match fraction {
+            Option::None => checked_value(grams),
+            Option::Some(f) => calcalc_core.grams_from_fraction(checked_value(weight), f),
+        };
+        Amount { note: Option::None, grams: Option::Some(g), fraction: fraction,
+            totals: calcalc_core.for_entry(snapshot, g) }
+    }
+}
+
+fn empty_snapshot() -> Snapshot {
+    Snapshot { kcal: Option::None, protein: Option::None, fat: Option::None, carbs: Option::None }
+}
+
+fn as_snapshot(v: calcalc_core.NutritionValues) -> Snapshot {
+    Snapshot { kcal: Option::Some(v.kcal), protein: Option::Some(v.protein), fat: Option::Some(v.fat), carbs: Option::Some(v.carbs) }
+}
+
+query read foreign_entry(id: Uuid) -> one<bool>
+on calcalc_db(Entries) scope(key_conflict)
+sql """SELECT EXISTS(SELECT 1 FROM Entries WHERE Id = :id AND UserId <> :tenant_user)"""
+
+query read deleted_entry(id: Uuid) -> one<bool>
+on calcalc_db(Entries) scope(tenant)
+sql """SELECT EXISTS(SELECT 1 FROM Entries WHERE UserId = :tenant_user AND Id = :id AND DeletedAt IS NOT NULL)"""
+
+query read entry_by_id(id: Uuid, quick: EntryKind) -> optional<EntryView>
+on calcalc_db(Entries, Foods, Manufacturers) scope(tenant)
+sql """
+    SELECT e.Id, e.Date, e.Kind, e.FoodId, f.Uid,
+           CASE WHEN e.Kind = :quick THEN COALESCE(e.Note, 'Quick entry') ELSE e.FoodName END,
+           e.Note, m.Name, e.Grams, e.PortionFraction, e.Kcal, e.Protein, e.Fat, e.Carbs,
+           e.KcalPerPortion, e.ProteinPerPortion, e.FatPerPortion, e.CarbsPerPortion,
+           e.KcalPer100g, e.ProteinPer100g, e.FatPer100g, e.CarbsPer100g
+    FROM Entries e LEFT JOIN Foods f ON e.FoodId = f.Id
+                   LEFT JOIN Manufacturers m ON f.ManufacturerId = m.Id
+    WHERE e.UserId = :tenant_user AND e.DeletedAt IS NULL AND e.Id = :id
+"""
+
+query read current_weight(id: i64) -> one<Option<decimal96>>
+on calcalc_db(Foods) scope(shared)
+sql """SELECT StandardPortionGrams FROM Foods WHERE Id = :id"""
+
+query write insert_entry(id: Uuid, day: Date, kind: EntryKind, food: Option<i64>, name: string, note: Option<string>,
+    grams: Option<decimal96>, fraction: Option<decimal96>, kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96,
+    k1: Option<decimal96>, p1: Option<decimal96>, f1: Option<decimal96>, c1: Option<decimal96>,
+    k100: Option<decimal96>, p100: Option<decimal96>, f100: Option<decimal96>, c100: Option<decimal96>,
+    logged: Instant, edited: Instant, arrived: Instant, deleted: Option<Instant>) -> unit
+on calcalc_db(Entries) scope(tenant)
+sql """
+    INSERT INTO Entries (Id, UserId, Date, Kind, FoodId, FoodName, Note, Grams, PortionFraction, Kcal, Protein, Fat, Carbs,
+        KcalPerPortion, ProteinPerPortion, FatPerPortion, CarbsPerPortion, KcalPer100g, ProteinPer100g, FatPer100g, CarbsPer100g,
+        LoggedAt, EditedAt, ArrivedAt, DeletedAt)
+    VALUES (:id, :tenant_user, :day, :kind, :food, :name, :note, :grams, :fraction, :kcal, :protein, :fat, :carbs,
+        :k1, :p1, :f1, :c1, :k100, :p100, :f100, :c100, :logged, :edited, :arrived, :deleted)
+"""
+
+query write record_use(food: i64, off: bool, never: Instant, used: Instant) -> unit
+on calcalc_db(FoodUserStates) scope(tenant)
+sql """
+    INSERT INTO FoodUserStates (UserId, FoodId, IsFavorite, FavoriteEditedAt, FavoriteArrivedAt, UseCount, LastUsedAt, ChangeSeq)
+    VALUES (:tenant_user, :food, :off, :never, :never, 1, :used, 0)
+    ON CONFLICT (UserId, FoodId) DO UPDATE SET
+        UseCount = UseCount + 1,
+        LastUsedAt = CASE WHEN FoodUserStates.LastUsedAt IS NULL OR FoodUserStates.LastUsedAt < excluded.LastUsedAt
+            THEN excluded.LastUsedAt ELSE FoodUserStates.LastUsedAt END
+"""
+
+query write change_entry(id: Uuid, day: Date, grams: Option<decimal96>, fraction: Option<decimal96>,
+    note: Option<string>, kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96, now: Instant) -> unit
+on calcalc_db(Entries) scope(tenant)
+sql """
+    UPDATE Entries SET Date = :day, Grams = :grams, PortionFraction = :fraction, Note = :note,
+        Kcal = :kcal, Protein = :protein, Fat = :fat, Carbs = :carbs, EditedAt = :now, ArrivedAt = :now
+    WHERE UserId = :tenant_user AND Id = :id AND DeletedAt IS NULL
+"""
+
+query write tombstone(id: Uuid, deleted: Instant, edited: Instant, arrived: Instant) -> affected_rows
+on calcalc_db(Entries) scope(tenant)
+sql """
+    UPDATE Entries SET DeletedAt = :deleted, EditedAt = :edited, ArrivedAt = :arrived
+    WHERE UserId = :tenant_user AND Id = :id AND DeletedAt IS NULL
+"""
+
+fn missing_entry(id: Uuid, trace: string) -> HttpResponse {
+    problem_not_found(str_concat(str_concat("Entry ", uuid_to_string(id)), " does not exist."), trace)
+}
+
+fn entry_response(r: EntryView, created: bool) -> HttpResponse {
+    if created {
+        HttpResponse::Created(str_concat("/api/entries/", uuid_to_string(r.id)), "application/json; charset=utf-8", json_encode(r))
+    } else { HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(r)) }
+}
+
+handler saved_entry(id: Uuid, created: bool) -> Result<HttpResponse, DbError>
+in transaction(read) caps(auth.user, db.read(Entries, Foods, Manufacturers)) {
+    match entry_by_id(id, EntryKind::Quick)? {
+        Option::None => Result::Err(DbError::CorruptData("Missing saved entry")),
+        Option::Some(r) => Result::Ok(entry_response(r, created)),
+    }
+}
+
+handler repeat_entry(id: Uuid, trace: string) -> Result<Option<HttpResponse>, DbError>
+in transaction(read) caps(auth.user, db.read(Entries, Foods, Manufacturers)) {
+    if foreign_entry(id)? {
+        Result::Ok(Option::Some(problem_conflict("Entry id is unavailable.", trace)))
+    } else if uuid_is_empty(id) { Result::Ok(Option::None) } else {
+        match entry_by_id(id, EntryKind::Quick)? {
+            Option::Some(r) => Result::Ok(Option::Some(entry_response(r, false))),
+            Option::None => if deleted_entry(id)? {
+                let detail = str_concat(str_concat("Entry ", uuid_to_string(id)), " was deleted.");
+                Result::Ok(Option::Some(problem_conflict(detail, trace)))
+            } else { Result::Ok(Option::None) },
+        }
+    }
+}
+
+// EF stamps the inline food and the entry together, after sampling LoggedAt.
+struct EntryStamp { id: Uuid, day: Date, logged: Instant, saved: Instant }
+
+handler log_entry(stamp: EntryStamp, food: Option<i64>, name: string, a: Amount, one: Snapshot, hundred: Snapshot,
+    inline: Option<FoodInput>) -> Result<HttpResponse, DbError>
+in transaction(write) caps(auth.user, clock.utc, rand.uuid, db.read(Entries, Foods, Manufacturers), db.write(Entries, Portions, FoodUserStates)) {
+    let logged = stamp.logged;
+    let kind = if option_is_some(food) { EntryKind::Food } else { EntryKind::Quick };
+    let v = a.totals;
+    do insert_entry(stamp.id, stamp.day, kind, food, name, a.note, a.grams, a.fraction, v.kcal, v.protein, v.fat, v.carbs,
+        one.kcal, one.protein, one.fat, one.carbs, hundred.kcal, hundred.protein, hundred.fat, hundred.carbs,
+        logged, stamp.saved, stamp.saved, Option::None)?;
+    do match food {
+        Option::None => (),
+        Option::Some(fid) => {
+            // EF inserts the dependent entry BEFORE inline portions. Keep that
+            // order: each trigger consumes a distinct global change number.
+            let favorite = match inline {
+                Option::None => false,
+                Option::Some(f) => {
+                    let _added = apply_portions(fid, option_or(f.portions, []), [])?;
+                    f.is_favorite
+                },
+            };
+            let never = match instant_from_ticks(0) { Result::Ok(t) => t, Result::Err(_) => logged };
+            do record_use(fid, false, never, logged)?;
+            if favorite { favorite_now(fid, true)? } else { () }
+        },
+    };
+    saved_entry(stamp.id, true)
+}
+
+handler log_food(stamp: EntryStamp, d: EntryCreate, fid: i64, name: string, v: calcalc_core.NutritionValues,
+    per_portion: bool, weight: Option<decimal96>) -> Result<HttpResponse, DbError>
+in transaction(write) caps(auth.user, clock.utc, rand.uuid, db.read(Entries, Foods, Manufacturers), db.write(Entries, Portions, FoodUserStates)) {
+    let only = calcalc_core.is_portion_only(per_portion, option_is_some(weight));
+    let snapshot = if only { v } else { calcalc_core.per100g(v, per_portion, option_is_some(weight), checked_value(weight)) };
+    let amount = food_amount(snapshot, only, weight, d.grams, d.portion_fraction);
+    let one = if only { as_snapshot(snapshot) } else { empty_snapshot() };
+    let hundred = if only { empty_snapshot() } else { as_snapshot(snapshot) };
+    log_entry(stamp, Option::Some(fid), name, amount, one, hundred, d.new_food)
+}
+
+handler validate_create(d: EntryCreate, food: Option<FoodRow>) -> Result<Map<string, List<string>>, DbError>
+in transaction(read) caps(db.read(Foods, Manufacturers)) {
+    let bad_id = match d.id { Option::None => true, Option::Some(id) => uuid_is_empty(id) };
+    let e1 = add_if(no_errors(), bad_id, "id", "Required.");
+    let e2 = add_if(e1, !option_is_some(d.date), "date", "Required.");
+    let single = calcalc_core.validate_entry_sources(option_is_some(d.food_id), option_is_some(d.new_food), option_is_some(d.quick));
+    let e3 = add_if(e2, !single, "foodId", "Send exactly one of foodId, newFood and quick.");
+    let e4 = match d.new_food {
+        Option::None => e3,
+        Option::Some(f) => check_food(f, "newFood.", Option::None, [], single, e3)?,
+    };
+    let e5 = match d.quick { Option::None => e4, Option::Some(q) => check_quick(e4, q, "quick.") };
+    let e = check_amount(e5, d.grams, d.portion_fraction, option_is_some(d.quick), true);
+    if !single || option_is_some(d.quick) { Result::Ok(e) } else {
+        match d.new_food {
+            Option::Some(f) => if map_is_empty(e) {
+                Result::Ok(food_amount_errors(e, f.basis == Option::Some(NutritionBasis::PerPortion), f.standard_portion_grams, d))
+            } else { Result::Ok(e) },
+            Option::None => match food {
+                Option::None => Result::Ok(map_append_list(e, "foodId", "The food does not exist.")),
+                Option::Some(f) => {
+                    let refs = add_if(e, f.archived, "foodId", "The food is archived.");
+                    Result::Ok(food_amount_errors(refs, f.basis == NutritionBasis::PerPortion, f.weight, d))
+                },
+            },
+        }
+    }
+}
+
+handler new_entry(d: EntryCreate, trace: string) -> Result<HttpResponse, DbError>
+in transaction(write) caps(auth.user, clock.utc, rand.uuid, db.read(Entries, Foods, Manufacturers, FoodUserStates),
+    db.write(Entries, Foods, Portions, FoodUserStates)) {
+    let food: Option<FoodRow> = match d.food_id {
+        Option::Some(fid) => if option_is_some(d.new_food) || option_is_some(d.quick) { Option::None } else { food_by_id(fid)? },
+        Option::None => Option::None,
+    };
+    let e = validate_create(d, food)?;
+    let stamp: Option<EntryStamp> = match d.id {
+        Option::None => Option::None,
+        Option::Some(id) => match d.date {
+            Option::None => Option::None,
+            Option::Some(day) => if map_is_empty(e) {
+                Option::Some(EntryStamp { id: id, day: day, logged: clock_utc_now(), saved: clock_utc_now() })
+            } else { Option::None },
+        },
+    };
+    match stamp {
+        Option::None => Result::Ok(validation_problem(e, trace)),
+        Option::Some(s) => match d.quick {
+            Option::Some(q) => log_entry(s, Option::None, "", quick_amount(q), empty_snapshot(), empty_snapshot(), Option::None),
+            Option::None => match d.new_food {
+                Option::Some(f) => {
+                    let fid = save_food(f, Option::None, [], s.saved)?;
+                    log_food(s, d, fid, str_trim(option_or(f.name, "")), printed_values(f),
+                        f.basis == Option::Some(NutritionBasis::PerPortion), f.standard_portion_grams)
+                },
+                Option::None => match food {
+                    Option::None => Result::Err(DbError::CorruptData("Missing validated food")),
+                    Option::Some(f) => {
+                        let v = calcalc_core.NutritionValues { kcal: f.kcal, protein: f.protein, fat: f.fat, carbs: f.carbs };
+                        log_food(s, d, f.id, f.name, v, f.basis == NutritionBasis::PerPortion, f.weight)
+                    },
+                },
+            },
+        },
+    }
+}
+
+handler create_entry(d: EntryCreate, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, rand.uuid, db.read(Entries, Foods, Manufacturers, FoodUserStates),
+    db.write(Entries, Foods, Portions, FoodUserStates)) {
+    // Serialize idempotency, optional inline food, snapshots, usage and favorite.
+    transaction(write) {
+        let replay: Option<HttpResponse> = match d.id {
+            Option::None => Option::None, Option::Some(id) => repeat_entry(id, trace)?,
+        };
+        match replay { Option::Some(response) => Result::Ok(response), Option::None => new_entry(d, trace) }
+    }
+}
+
+fn updated_amount(r: EntryView, weight: Option<decimal96>, d: EntryUpdate) -> Result<Amount, DbError> {
+    match d.quick {
+        Option::Some(q) => Result::Ok(quick_amount(q)),
+        Option::None => if !option_is_some(d.grams) && !option_is_some(d.portion_fraction) {
+            Result::Ok(Amount { grams: r.grams, fraction: r.portion_fraction, note: r.note,
+                totals: calcalc_core.NutritionValues { kcal: r.kcal, protein: r.protein, fat: r.fat, carbs: r.carbs } })
+        } else {
+            let only = !option_is_some(r.grams);
+            let s = if only {
+                Snapshot { kcal: r.kcal_per_portion, protein: r.protein_per_portion, fat: r.fat_per_portion, carbs: r.carbs_per_portion }
+            } else {
+                Snapshot { kcal: r.kcal_per_100g, protein: r.protein_per_100g, fat: r.fat_per_100g, carbs: r.carbs_per_100g }
+            };
+            if !option_is_some(s.kcal) || !option_is_some(s.protein) || !option_is_some(s.fat) || !option_is_some(s.carbs) {
+                Result::Err(DbError::CorruptData("Incomplete entry snapshot"))
+            } else {
+                let v = calcalc_core.NutritionValues { kcal: checked_value(s.kcal), protein: checked_value(s.protein),
+                    fat: checked_value(s.fat), carbs: checked_value(s.carbs) };
+                Result::Ok(food_amount(v, only, weight, d.grams, d.portion_fraction))
+            }
+        },
+    }
+}
+
+handler edit_entry(r: EntryView, d: EntryUpdate, trace: string) -> Result<HttpResponse, DbError>
+in transaction(write) caps(auth.user, clock.utc, db.read(Entries, Foods, Manufacturers), db.write(Entries)) {
+    let weight: Option<decimal96> = match r.food_id { Option::None => Option::None, Option::Some(fid) => current_weight(fid)? };
+    let errors = update_errors(r, weight, d);
+    if !map_is_empty(errors) { Result::Ok(validation_problem(errors, trace)) } else {
+        let day = option_or(d.date, r.date);
+        let a = updated_amount(r, weight, d)?;
+        let note = if r.kind == EntryKind::Quick { a.note } else { r.note };
+        let v = a.totals;
+        do if day != r.date || r.grams != a.grams || r.portion_fraction != a.fraction || r.note != note
+            || r.kcal != v.kcal || r.protein != v.protein || r.fat != v.fat || r.carbs != v.carbs {
+            change_entry(r.id, day, a.grams, a.fraction, note, v.kcal, v.protein, v.fat, v.carbs, clock_utc_now())?
+        } else { () };
+        saved_entry(r.id, false)
+    }
+}
+
+handler update_entry(id: Uuid, input: Result<EntryUpdate, BodyDecodeError>, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, db.read(Entries, Foods, Manufacturers), db.write(Entries)) {
+    transaction(write) {
+        match entry_by_id(id, EntryKind::Quick)? {
+            Option::None => Result::Ok(missing_entry(id, trace)),
+            Option::Some(r) => match input {
+                Result::Err(err) => Result::Ok(map_body_error(err, trace)),
+                Result::Ok(d) => edit_entry(r, d, trace),
+            },
+        }
+    }
+}
+
+handler delete_entry(id: Uuid, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, clock.utc, db.write(Entries)) {
+    transaction(write) {
+        let deleted = clock_utc_now();
+        let now = clock_utc_now();
+        if tombstone(id, deleted, now, now)? == 0 { Result::Ok(missing_entry(id, trace)) }
+        else { Result::Ok(HttpResponse::Empty(204)) }
+    }
+}
+
+route entry_create POST "/api/entries" auth(user) trace(ctx)
+    body(input: EntryCreate) on_body_error(map_body_error) -> create_entry(input, ctx)
+route entry_update PUT "/api/entries/{id:guid}" auth(user) trace(ctx) on_path_error(bad_route)
+    body(input: Result<EntryUpdate, BodyDecodeError>) -> update_entry(id, input, ctx)
+route entry_delete DELETE "/api/entries/{id:guid}" auth(user) trace(ctx) on_path_error(bad_route) -> delete_entry(id, ctx)
+
+// ===========================================================================
+// 12. Catalogue sync. Keep device edit time separate from arrival and the
+// server's CreatedAt/UpdatedAt. Only manufacturer names merge, not barcodes.
+// ===========================================================================
+
+struct MakerVersion { id: i64, uid: Uuid, name: string, archived: bool, edited: Instant, arrived: Instant }
+struct FoodVersion { id: i64, maker: Option<i64>, archived: bool, edited: Instant, arrived: Instant }
+struct PortionVersion { id: i64, uid: Uuid, name: string, grams: decimal96 }
+
+query read maker_by_uid(uid: Uuid) -> optional<MakerVersion>
+on calcalc_db(Manufacturers) scope(shared)
+sql """SELECT Id, Uid, Name, IsArchived, EditedAt, ArrivedAt FROM Manufacturers WHERE Uid = :uid"""
+
+query read other_maker(key: string, uid: Uuid) -> optional<MakerVersion>
+on calcalc_db(Manufacturers) scope(shared)
+sql """SELECT Id, Uid, Name, IsArchived, EditedAt, ArrivedAt FROM Manufacturers WHERE SearchName = :key AND Uid <> :uid"""
+
+query write replace_maker(id: i64, name: string, key: string, archived: bool, edited: Instant, arrived: Instant) -> unit
+on calcalc_db(Manufacturers) scope(shared)
+sql """UPDATE Manufacturers SET Name = :name, SearchName = :key, IsArchived = :archived,
+    EditedAt = :edited, ArrivedAt = :arrived WHERE Id = :id"""
+
+query read food_version(uid: Uuid) -> optional<FoodVersion>
+on calcalc_db(Foods) scope(shared)
+sql """SELECT Id, ManufacturerId, IsArchived, EditedAt, ArrivedAt FROM Foods WHERE Uid = :uid"""
+
+query read portion_versions(id: i64) -> many<PortionVersion>
+on calcalc_db(Portions) scope(shared)
+sql """SELECT Id, Uid, Name, Grams FROM Portions WHERE FoodId = :id ORDER BY Id"""
+
+query read portion_owner(uid: Uuid) -> optional<i64>
+on calcalc_db(Portions) scope(shared)
+sql """SELECT FoodId FROM Portions WHERE Uid = :uid"""
+
+fn stored_wins(edited: Instant, arrived: Instant, s: OpStamp) -> bool {
+    calcalc_core.stored_wins(instant_to_ticks(edited), instant_to_ticks(arrived), instant_to_ticks(s.edited), instant_to_ticks(s.arrived))
+}
+
+handler push_manufacturer(s: OpStamp, m: sync_wire.ManufacturerState, sent: Uuid, target: Option<Uuid>) -> Result<PushResult, DbError>
+in transaction(write) caps(db.read(Manufacturers), db.write(Manufacturers)) {
+    let uid = option_or(target, sent);
+    let existing = maker_by_uid(uid)?;
+    let stale = match existing { Option::None => false, Option::Some(old) => stored_wins(old.edited, old.arrived, s) };
+    if stale { Result::Ok(accepted(s, SyncOpStatus::Superseded, target)) } else {
+        let name = str_trim(option_or(m.name, ""));
+        let key = normalize_search(name);
+        let errors = check_name(no_errors(), "manufacturer.name", name, 200);
+        if !map_is_empty(errors) { Result::Ok(rejected_with(Option::Some(s.id), errors)) } else {
+            match other_maker(key, uid)? {
+                Option::Some(other) => if option_is_some(existing) {
+                    Result::Ok(rejected_one(Option::Some(s.id), "manufacturer.name", "A manufacturer with this name already exists."))
+                } else {
+                    do if other.archived && !m.is_archived {
+                        let ticks = calcalc_core.unarchive_edit_time(instant_to_ticks(s.edited), instant_to_ticks(other.edited));
+                        let edited = match instant_from_ticks(ticks) { Result::Ok(t) => t, Result::Err(_) => other.edited };
+                        replace_maker(other.id, other.name, key, false, edited, s.arrived)?
+                    } else { () };
+                    Result::Ok(accepted(s, SyncOpStatus::Merged, Option::Some(other.uid)))
+                },
+                Option::None => {
+                    do match existing {
+                        Option::None => {
+                            let _created = insert_manufacturer(uid, name, key, m.is_archived, s.edited, s.arrived)?;
+                            ()
+                        },
+                        Option::Some(old) => replace_maker(old.id, name, key, m.is_archived, s.edited, s.arrived)?,
+                    };
+                    Result::Ok(accepted(s, SyncOpStatus::Applied, target))
+                },
+            }
+        }
+    }
+}
+
+fn as_food_input(f: FoodState, items: List<Option<sync_wire.PortionState>>, maker: Option<i64>) -> FoodInput {
+    let portions: List<Option<PortionInput>> = for item in items {
+        match item {
+            Option::None => Option::None,
+            Option::Some(p) => Option::Some(PortionInput { id: Option::None, name: p.name, grams: p.grams }),
+        }
+    };
+    FoodInput { name: f.name, manufacturer_id: maker, basis: f.basis, kcal: f.kcal, protein: f.protein, fat: f.fat,
+        carbs: f.carbs, standard_portion_grams: f.standard_portion_grams, is_favorite: false,
+        source: f.source, portions: Option::Some(portions), barcode: f.barcode }
+}
+
+handler check_portion_uids(items: List<Option<sync_wire.PortionState>>, positions: Map<Uuid, i64>, current: Option<i64>,
+    errors: Map<string, List<string>>) -> Result<Map<string, List<string>>, DbError>
+in transaction(read) caps(db.read(Portions)) {
+    let checked = for i in list_indices(items) fold e = errors {
+        let key = sync_wire.portion_key(i);
+        match option_or(list_get(items, i), Option::None) {
+            Option::None => e,
+            Option::Some(p) => match p.uid {
+                Option::None => map_append_list(e, key, "Each portion needs its own uid."),
+                Option::Some(uid) => {
+                    let e1 = add_if(e, map_get(positions, uid) != Option::Some(i), key, "Each portion needs its own uid.");
+                    if uuid_is_empty(uid) { e1 } else {
+                        let owner = portion_owner(uid)?;
+                        add_if(e1, option_is_some(owner) && owner != current, key, "The portion belongs to another food.")
+                    }
+                },
+            },
+        }
+    };
+    Result::Ok(checked)
+}
+
+// Preserve the row id of each retained uid. Even an UPDATE of an unchanged
+// portion would spuriously increment the parent sequence via the EF trigger.
+handler sync_portions(id: i64, items: List<Option<sync_wire.PortionState>>, positions: Map<Uuid, i64>) -> Result<unit, DbError>
+in transaction(write) caps(db.read(Portions), db.write(Portions)) {
+    let previous = portion_versions(id)?;
+    let kept: Map<Uuid, PortionVersion> = for p in previous fold old = map_empty() {
+        if map_contains(positions, p.uid) { map_set(old, p.uid, p) } else {
+            do remove_portion(id, p.id)?;
+            old
+        }
+    };
+    do for item in items {
+        match item {
+            Option::None => (),
+            Option::Some(p) => match p.uid {
+                Option::None => (),
+                Option::Some(uid) => {
+                    let name = str_trim(option_or(p.name, ""));
+                    let grams = checked_value(p.grams);
+                    match map_get(kept, uid) {
+                        Option::None => add_portion(id, uid, name, grams)?,
+                        Option::Some(old) => if old.name == name && old.grams == grams { () } else {
+                            edit_portion(id, old.id, name, grams)?
+                        },
+                    }
+                },
+            },
+        }
+    };
+    Result::Ok(())
+}
+
+handler sync_save_food(s: OpStamp, uid: Uuid, d: FoodInput, archived: bool, code: Option<string>, current: Option<i64>)
+    -> Result<i64, DbError>
+in transaction(write) caps(clock.utc, db.read(Foods), db.write(Foods)) {
+    let now = clock_utc_now();
+    let name = str_trim(option_or(d.name, ""));
+    let key = normalize_search(name);
+    let basis = option_or(d.basis, NutritionBasis::Per100g);
+    let source = option_or(d.source, FoodSource::Manual);
+    let v = printed_values(d);
+    match current {
+        Option::None => {
+            do insert_food(uid, name, key, d.manufacturer_id, basis, v.kcal, v.protein, v.fat, v.carbs,
+                d.standard_portion_grams, source, code, archived, now, s.edited, s.arrived)?;
+            match food_id_by_uid(uid)? {
+                Option::Some(id) => Result::Ok(id),
+                Option::None => Result::Err(DbError::CorruptData("Missing inserted food")),
+            }
+        },
+        Option::Some(id) => {
+            do replace_food(id, name, key, d.manufacturer_id, basis, v.kcal, v.protein, v.fat, v.carbs,
+                d.standard_portion_grams, source, code, archived, now, s.edited, s.arrived)?;
+            Result::Ok(id)
+        },
+    }
+}
+
+handler push_food(s: OpStamp, f: FoodState, uid: Uuid, aliases: Map<Uuid, Uuid>) -> Result<PushResult, DbError>
+in transaction(write) caps(auth.user, clock.utc, db.read(Foods, Manufacturers, Portions), db.write(Foods, Portions, FoodUserStates)) {
+    let old = food_version(uid)?;
+    let current: Option<i64> = match old { Option::Some(r) => Option::Some(r.id), Option::None => Option::None };
+    let stale = match old { Option::None => false, Option::Some(r) => stored_wins(r.edited, r.arrived, s) };
+    let result = if stale { accepted(s, SyncOpStatus::Superseded, Option::None) } else {
+        let maker: Option<MakerVersion> = match f.manufacturer_uid {
+            Option::None => Option::None,
+            Option::Some(sent) => maker_by_uid(option_or(map_get(aliases, sent), sent))?,
+        };
+        let maker_id: Option<i64> = match maker { Option::Some(m) => Option::Some(m.id), Option::None => Option::None };
+        let items = option_or(f.portions, []);
+        let d = as_food_input(f, items, maker_id);
+        let e1 = check_food(d, "food.", Option::None, [], false, no_errors())?;
+        let e2 = match maker {
+            Option::None => add_if(e1, option_is_some(f.manufacturer_uid), "food.manufacturerUid", "The manufacturer does not exist."),
+            Option::Some(m) => {
+                let kept = match old { Option::None => false, Option::Some(r) => r.maker == maker_id };
+                add_if(e1, m.archived && !kept, "food.manufacturerUid", "The manufacturer is archived.")
+            },
+        };
+        let positions = sync_wire.portion_positions(items);
+        let e3 = check_portion_uids(items, positions, current, e2)?;
+        let code = barcodes.read(option_or(f.barcode, "")).code;
+        let errors = if f.is_archived { e3 } else { check_barcode(code, current, "food.barcode", e3)? };
+        if !map_is_empty(errors) { rejected_with(Option::Some(s.id), errors) } else {
+            let id = sync_save_food(s, uid, d, f.is_archived, code, current)?;
+            do sync_portions(id, items, positions)?;
+            accepted(s, SyncOpStatus::Applied, Option::None)
+        }
+    };
+    // A legacy outbox flag has an independent per-user LWW clock. It counts
+    // even if the shared update lost, never on a rejection or replay.
+    do match f.is_favorite {
+        Option::Some(value) => if result.status == SyncOpStatus::Rejected { () } else {
+            let _flag = apply_favorite(s, uid, value)?;
+            ()
+        },
+        Option::None => (),
+    };
+    Result::Ok(result)
+}
+
+// ===========================================================================
+// 13. Entry sync. A device supplies the snapshot (not today's food label).
+// Deletion is monotonic, including when a delete arrives before the create.
+// ===========================================================================
+
+struct EntryVersion { kind: EntryKind, food: Option<i64>, edited: Instant, arrived: Instant, deleted: Option<Instant> }
+
+query read entry_version(id: Uuid) -> optional<EntryVersion>
+on calcalc_db(Entries) scope(tenant)
+sql """SELECT Kind, FoodId, EditedAt, ArrivedAt, DeletedAt FROM Entries WHERE UserId = :tenant_user AND Id = :id"""
+
+query write replace_entry(id: Uuid, day: Date, food: Option<i64>, name: string, note: Option<string>,
+    grams: Option<decimal96>, fraction: Option<decimal96>, kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96,
+    k1: Option<decimal96>, p1: Option<decimal96>, f1: Option<decimal96>, c1: Option<decimal96>,
+    k100: Option<decimal96>, p100: Option<decimal96>, f100: Option<decimal96>, c100: Option<decimal96>,
+    edited: Instant, arrived: Instant) -> unit
+on calcalc_db(Entries) scope(tenant)
+sql """
+    UPDATE Entries SET Date = :day, FoodId = :food, FoodName = :name, Note = :note,
+        Grams = :grams, PortionFraction = :fraction, Kcal = :kcal, Protein = :protein, Fat = :fat, Carbs = :carbs,
+        KcalPerPortion = :k1, ProteinPerPortion = :p1, FatPerPortion = :f1, CarbsPerPortion = :c1,
+        KcalPer100g = :k100, ProteinPer100g = :p100, FatPer100g = :f100, CarbsPer100g = :c100,
+        EditedAt = :edited, ArrivedAt = :arrived WHERE UserId = :tenant_user AND Id = :id AND DeletedAt IS NULL
+"""
+
+fn unavailable(s: OpStamp) -> PushResult {
+    rejected_one(Option::Some(s.id), "entryId", "Entry id is unavailable.")
+}
+
+fn minimum_date() -> Result<Date, DbError> {
+    match date_parse_iso("0001-01-01") {
+        Result::Ok(day) => Result::Ok(day),
+        Result::Err(_) => Result::Err(DbError::CorruptData("Invalid minimum date")),
+    }
+}
+
+handler push_delete(s: OpStamp, id: Uuid) -> Result<PushResult, DbError>
+in transaction(write) caps(auth.user, db.read(Entries), db.write(Entries)) {
+    if foreign_entry(id)? { Result::Ok(unavailable(s)) } else {
+        let changed = tombstone(id, s.arrived, s.edited, s.arrived)?;
+        do if changed == 0 && !deleted_entry(id)? {
+            let day = minimum_date()?;
+            insert_entry(id, day, EntryKind::Quick, Option::None, "", Option::None, Option::None, Option::None,
+                0m, 0m, 0m, 0m, Option::None, Option::None, Option::None, Option::None,
+                Option::None, Option::None, Option::None, Option::None, s.edited, s.edited, s.arrived, Option::Some(s.arrived))?
+        } else { () };
+        Result::Ok(accepted(s, SyncOpStatus::Applied, Option::None))
+    }
+}
+
+fn any_value(v: Snapshot) -> bool {
+    option_is_some(v.kcal) || option_is_some(v.protein) || option_is_some(v.fat) || option_is_some(v.carbs)
+}
+
+fn snapshot_values(v: Snapshot) -> calcalc_core.NutritionValues {
+    calcalc_core.NutritionValues { kcal: checked_value(v.kcal), protein: checked_value(v.protein),
+        fat: checked_value(v.fat), carbs: checked_value(v.carbs) }
+}
+
+fn check_snapshot(e: Map<string, List<string>>, v: Snapshot, hundred: bool) -> Map<string, List<string>> {
+    let suffix = if hundred { "Per100g" } else { "PerPortion" };
+    let k = str_concat("entry.kcal", suffix);
+    let p = str_concat("entry.protein", suffix);
+    let f = str_concat("entry.fat", suffix);
+    let c = str_concat("entry.carbs", suffix);
+    let e1 = check_nutrient(check_nutrient(e, k, v.kcal), p, v.protein);
+    let e2 = check_nutrient(check_nutrient(e1, f, v.fat), c, v.carbs);
+    if !hundred || map_contains(e2, k) || map_contains(e2, p) || map_contains(e2, f) || map_contains(e2, c) { e2 } else {
+        check_limits(e2, snapshot_values(v), false, 0m, k, p, f, c)
+    }
+}
+
+fn check_sync_quick(e: Map<string, List<string>>, d: EntryState, one: Snapshot, hundred: Snapshot) -> Map<string, List<string>> {
+    let e1 = match d.quick {
+        Option::None => map_append_list(e, "entry.quick", "Required."),
+        Option::Some(q) => check_quick(e, q, "entry.quick."),
+    };
+    let e2 = add_if(e1, option_is_some(d.food_uid), "entry.foodUid", "A quick entry has no food.");
+    let e3 = add_if(e2, option_is_some(d.grams) || option_is_some(d.portion_fraction), "entry.grams",
+        "A quick entry has no grams or portion fraction.");
+    add_if(e3, any_value(one) || any_value(hundred), "entry.kcalPer100g", "A quick entry has no food values.")
+}
+
+// Compute independently of reference/name/date errors: those must neither
+// suppress an overflow diagnostic nor permit arithmetic on a bad snapshot.
+fn check_sync_amount(d: EntryState, one: Snapshot, hundred: Snapshot)
+    -> Result<Amount, Map<string, List<string>>> {
+    let e = no_errors();
+    let e1 = match d.portion_fraction {
+        Option::None => e,
+        Option::Some(f) => add_if(e, calcalc_core.validate_portion_fraction(f) != 0, "entry.portionFraction",
+            "Must be more than 0 and at most 10."),
+    };
+    // Both grams and fraction may be present: the sent grams take priority.
+    let errors = match d.grams {
+        Option::Some(g) => add_if(check_snapshot(check_grams(e1, "entry.grams", g), hundred, true), any_value(one),
+            "entry.kcalPerPortion", "An entry with grams has no one-portion values."),
+        Option::None => if !option_is_some(d.portion_fraction) {
+            map_append_list(e1, "entry.grams", "Send grams or a portion fraction.")
+        } else {
+            add_if(check_snapshot(e1, one, false), any_value(hundred), "entry.kcalPer100g",
+                "An entry without grams has no per-100 g values.")
+        },
+    };
+    if !map_is_empty(errors) {
+        Result::Err(errors)
+    } else {
+        let totals: Option<calcalc_core.NutritionValues> = try_overflow {
+            Option::Some(match d.grams {
+                Option::Some(g) => calcalc_core.for_entry(snapshot_values(hundred), g),
+                Option::None => calcalc_core.for_portion_fraction(snapshot_values(one), checked_value(d.portion_fraction)),
+            })
+        } else { Option::None };
+        match totals {
+            Option::None => {
+                let key = if option_is_some(d.grams) { "entry.kcalPer100g" } else { "entry.kcalPerPortion" };
+                Result::Err(map_append_list(errors, key, "The values are too large."))
+            },
+            Option::Some(v) => Result::Ok(Amount { grams: d.grams, fraction: d.portion_fraction, note: Option::None, totals: v }),
+        }
+    }
+}
+
+handler save_sync_entry(s: OpStamp, id: Uuid, day: Date, existing: bool, food: Option<i64>, name: string,
+    a: Amount, one: Snapshot, hundred: Snapshot) -> Result<PushResult, DbError>
+in transaction(write) caps(auth.user, db.write(Entries, FoodUserStates)) {
+    let v = a.totals;
+    do if existing {
+        replace_entry(id, day, food, name, a.note, a.grams, a.fraction, v.kcal, v.protein, v.fat, v.carbs,
+            one.kcal, one.protein, one.fat, one.carbs, hundred.kcal, hundred.protein, hundred.fat, hundred.carbs,
+            s.edited, s.arrived)?
+    } else {
+        // RecordUseAsync runs BEFORE SaveChanges, so the state precedes the
+        // entry in ChangeSeq. Edits and deletions never adjust usage.
+        do match food {
+            Option::None => (),
+            Option::Some(fid) => {
+                let never = match instant_from_ticks(0) { Result::Ok(t) => t, Result::Err(_) => s.edited };
+                record_use(fid, false, never, s.edited)?
+            },
+        };
+        let kind = if option_is_some(food) { EntryKind::Food } else { EntryKind::Quick };
+        insert_entry(id, day, kind, food, name, a.note, a.grams, a.fraction, v.kcal, v.protein, v.fat, v.carbs,
+            one.kcal, one.protein, one.fat, one.carbs, hundred.kcal, hundred.protein, hundred.fat, hundred.carbs,
+            s.edited, s.edited, s.arrived, Option::None)?
+    };
+    Result::Ok(accepted(s, SyncOpStatus::Applied, Option::None))
+}
+
+fn sync_values(d: EntryState, one: Snapshot, hundred: Snapshot) -> Result<Amount, Map<string, List<string>>> {
+    match d.kind {
+        Option::None => Result::Err(map_append_list(no_errors(), "entry.kind", "Required.")),
+        Option::Some(EntryKind::Food) => check_sync_amount(d, one, hundred),
+        Option::Some(EntryKind::Quick) => {
+            let errors = check_sync_quick(no_errors(), d, one, hundred);
+            match d.quick {
+                Option::None => Result::Err(errors),
+                Option::Some(q) => if map_is_empty(errors) { Result::Ok(quick_amount(q)) } else { Result::Err(errors) },
+            }
+        },
+    }
+}
+
+handler sync_entry_payload(s: OpStamp, d: EntryState, id: Uuid, old: Option<EntryVersion>) -> Result<PushResult, DbError>
+in transaction(write) caps(auth.user, db.read(Foods), db.write(Entries, FoodUserStates)) {
+    let one = Snapshot { kcal: d.kcal_per_portion, protein: d.protein_per_portion, fat: d.fat_per_portion, carbs: d.carbs_per_portion };
+    let hundred = Snapshot { kcal: d.kcal_per_100g, protein: d.protein_per_100g, fat: d.fat_per_100g, carbs: d.carbs_per_100g };
+    let amount = sync_values(d, one, hundred);
+    let initial = match amount { Result::Err(errors) => errors, Result::Ok(_) => no_errors() };
+    let e1 = add_if(initial, !option_is_some(d.date), "entry.date", "Required.");
+    let changed = match old { Option::None => false, Option::Some(r) => d.kind != Option::Some(r.kind) };
+    let e = add_if(e1, option_is_some(d.kind) && changed, "entry.kind", "The kind of an entry can't change.");
+    let has_food = d.kind == Option::Some(EntryKind::Food);
+    let name = if has_food { str_trim(option_or(d.food_name, "")) } else { "" };
+    let food: Option<FoodVersion> = if !has_food { Option::None } else {
+        match d.food_uid { Option::None => Option::None, Option::Some(uid) => food_version(uid)? }
+    };
+    let errors = if !has_food { e } else {
+        let e2 = check_name(sync_wire.require_id(e, "entry.foodUid", d.food_uid), "entry.foodName", name, 200);
+        let e3 = add_if(e2, option_is_some(d.quick), "entry.quick", "Only a quick entry has quick values.");
+        match food {
+            Option::None => add_if(e3, option_is_some(d.food_uid), "entry.foodUid", "The food does not exist."),
+            Option::Some(f) => {
+                let kept = match old { Option::None => false, Option::Some(r) => r.food == Option::Some(f.id) };
+                add_if(e3, f.archived && !kept, "entry.foodUid", "The food is archived.")
+            },
+        }
+    };
+    if !map_is_empty(errors) { Result::Ok(rejected_with(Option::Some(s.id), errors)) } else {
+        let fid: Option<i64> = match food { Option::None => Option::None, Option::Some(f) => Option::Some(f.id) };
+        match amount {
+            Result::Ok(a) => match d.date {
+                Option::Some(day) => save_sync_entry(s, id, day, option_is_some(old), fid, name, a, one, hundred),
+                Option::None => Result::Err(DbError::CorruptData("Missing validated date")),
+            },
+            Result::Err(_) => Result::Err(DbError::CorruptData("Missing validated amount")),
+        }
+    }
+}
+
+handler push_entry(s: OpStamp, d: EntryState, id: Uuid) -> Result<PushResult, DbError>
+in transaction(write) caps(auth.user, db.read(Entries, Foods), db.write(Entries, FoodUserStates)) {
+    if foreign_entry(id)? { Result::Ok(unavailable(s)) } else {
+        let old = entry_version(id)?;
+        let decision = match old {
+            Option::None => calcalc_core.resolve_entry_sync(false, false, 0, 0, instant_to_ticks(s.edited), instant_to_ticks(s.arrived)),
+            Option::Some(r) => calcalc_core.resolve_entry_sync(true, option_is_some(r.deleted),
+                instant_to_ticks(r.edited), instant_to_ticks(r.arrived), instant_to_ticks(s.edited), instant_to_ticks(s.arrived)),
+        };
+        match decision {
+            1 => Result::Ok(accepted(s, SyncOpStatus::Deleted, Option::None)),
+            2 => Result::Ok(accepted(s, SyncOpStatus::Superseded, Option::None)),
+            _ => sync_entry_payload(s, d, id, old),
+        }
+    }
+}
+
+// ===========================================================================
+// 14. Pull. Determine a bounded sequence interval, then project its rows
+// from the SAME SQLite snapshot. No cross-tenant UNION or client SQL.
+// ===========================================================================
+
+@json(camel_case, stj_strict)
+struct ManufacturerSync { uid: Uuid, name: string, is_archived: bool, edited_at: Instant }
+
+@json(camel_case, stj_strict)
+struct FoodSync {
+    uid: Uuid, name: string, manufacturer_uid: Option<Uuid>, is_favorite: bool, basis: NutritionBasis,
+    kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96, standard_portion_grams: Option<decimal96>,
+    source: FoodSource, use_count: i64, last_used_at: Option<Instant>, is_archived: bool, edited_at: Instant,
+    portions: List<sync_wire.PortionSync>, barcode: Option<string>,
+}
+
+struct PullFoodRow {
+    id: i64, uid: Uuid, name: string, maker: Option<Uuid>, favorite: Option<bool>, basis: NutritionBasis,
+    kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96, weight: Option<decimal96>,
+    source: FoodSource, uses: Option<i64>, last_used: Option<Instant>, archived: bool, edited: Instant, barcode: Option<string>,
+}
+
+@json(camel_case, stj_strict)
+struct EntrySync {
+    id: Uuid, date: Date, kind: EntryKind, food_uid: Option<Uuid>, food_name: string, note: Option<string>,
+    grams: Option<decimal96>, portion_fraction: Option<decimal96>,
+    kcal: decimal96, protein: decimal96, fat: decimal96, carbs: decimal96,
+    kcal_per_portion: Option<decimal96>, protein_per_portion: Option<decimal96>,
+    fat_per_portion: Option<decimal96>, carbs_per_portion: Option<decimal96>,
+    kcal_per_100g: Option<decimal96>, protein_per_100g: Option<decimal96>,
+    fat_per_100g: Option<decimal96>, carbs_per_100g: Option<decimal96>, logged_at: Instant, edited_at: Instant,
+}
+
+@json(camel_case, stj_strict)
+struct DeletedEntrySync { id: Uuid, deleted_at: Option<Instant> }
+
+@json(camel_case, stj_strict)
+struct SyncPullView {
+    cursor: i64, has_more: bool, reset: bool, manufacturers: List<ManufacturerSync>, foods: List<FoodSync>,
+    entries: List<EntrySync>, deleted_entries: List<DeletedEntrySync>, entries_outside_window: List<Uuid>,
+}
+
+query read sync_high() -> one<i64>
+on calcalc_db(SyncCounters) scope(shared)
+sql """SELECT Value FROM SyncCounters"""
+
+query read maker_seqs(lo: i64, hi: i64, n: i64) -> many<i64>
+on calcalc_db(Manufacturers) scope(shared)
+sql """SELECT ChangeSeq FROM Manufacturers WHERE ChangeSeq > :lo AND ChangeSeq <= :hi ORDER BY ChangeSeq LIMIT :n"""
+
+query read food_seqs(lo: i64, hi: i64, n: i64) -> many<i64>
+on calcalc_db(Foods) scope(shared)
+sql """SELECT ChangeSeq FROM Foods WHERE ChangeSeq > :lo AND ChangeSeq <= :hi ORDER BY ChangeSeq LIMIT :n"""
+
+query read state_seqs(lo: i64, hi: i64, n: i64) -> many<i64>
+on calcalc_db(FoodUserStates) scope(tenant)
+sql """SELECT ChangeSeq FROM FoodUserStates WHERE UserId = :tenant_user AND ChangeSeq > :lo AND ChangeSeq <= :hi
+       ORDER BY ChangeSeq LIMIT :n"""
+
+query read entry_seqs(lo: i64, hi: i64, n: i64) -> many<i64>
+on calcalc_db(Entries) scope(tenant)
+sql """SELECT ChangeSeq FROM Entries WHERE UserId = :tenant_user AND ChangeSeq > :lo AND ChangeSeq <= :hi
+       ORDER BY ChangeSeq LIMIT :n"""
+
+query read pull_makers(lo: i64, hi: i64) -> many<ManufacturerSync>
+on calcalc_db(Manufacturers) scope(shared)
+sql """SELECT Uid, Name, IsArchived, EditedAt FROM Manufacturers
+       WHERE ChangeSeq > :lo AND ChangeSeq <= :hi ORDER BY ChangeSeq"""
+
+// There is at most one joined state. Either change selects the current food;
+// when both are on the page, GroupBy(Uid) orders it by its FIRST appearance.
+query read pull_foods(lo: i64, hi: i64) -> many<PullFoodRow>
+on calcalc_db(Foods, Manufacturers, FoodUserStates) scope(tenant)
+sql """
+    SELECT f.Id, f.Uid, f.Name, m.Uid, s.IsFavorite, f.Basis, f.Kcal, f.Protein, f.Fat, f.Carbs,
+        f.StandardPortionGrams, f.Source, s.UseCount, s.LastUsedAt, f.IsArchived, f.EditedAt, f.Barcode
+    FROM Foods f LEFT JOIN Manufacturers m ON m.Id = f.ManufacturerId
+                 LEFT JOIN FoodUserStates s ON s.UserId = :tenant_user AND s.FoodId = f.Id
+    WHERE (f.ChangeSeq > :lo AND f.ChangeSeq <= :hi) OR (s.ChangeSeq > :lo AND s.ChangeSeq <= :hi)
+    ORDER BY CASE WHEN s.ChangeSeq > :lo AND (f.ChangeSeq <= :lo OR s.ChangeSeq < f.ChangeSeq)
+                  THEN s.ChangeSeq ELSE f.ChangeSeq END
+"""
+
+query read pull_entries(lo: i64, hi: i64, start: Date, quick: EntryKind) -> many<EntrySync>
+on calcalc_db(Entries, Foods) scope(tenant)
+sql """
+    SELECT e.Id, e.Date, e.Kind, f.Uid,
+        CASE WHEN e.Kind = :quick THEN COALESCE(e.Note, 'Quick entry') ELSE e.FoodName END,
+        e.Note, e.Grams, e.PortionFraction, e.Kcal, e.Protein, e.Fat, e.Carbs,
+        e.KcalPerPortion, e.ProteinPerPortion, e.FatPerPortion, e.CarbsPerPortion,
+        e.KcalPer100g, e.ProteinPer100g, e.FatPer100g, e.CarbsPer100g, e.LoggedAt, e.EditedAt
+    FROM Entries e LEFT JOIN Foods f ON f.Id = e.FoodId
+    WHERE e.UserId = :tenant_user AND e.ChangeSeq > :lo AND e.ChangeSeq <= :hi
+        AND e.DeletedAt IS NULL AND e.Date >= :start ORDER BY e.ChangeSeq
+"""
+
+query read pull_deleted(lo: i64, hi: i64) -> many<DeletedEntrySync>
+on calcalc_db(Entries) scope(tenant)
+sql """SELECT Id, DeletedAt FROM Entries WHERE UserId = :tenant_user AND ChangeSeq > :lo AND ChangeSeq <= :hi
+       AND DeletedAt IS NOT NULL ORDER BY ChangeSeq"""
+
+query read pull_outside(lo: i64, hi: i64, start: Date) -> many<Uuid>
+on calcalc_db(Entries) scope(tenant)
+sql """SELECT Id FROM Entries WHERE UserId = :tenant_user AND ChangeSeq > :lo AND ChangeSeq <= :hi
+       AND DeletedAt IS NULL AND Date < :start ORDER BY ChangeSeq"""
+
+fn to_food_sync(r: PullFoodRow, rows: List<PortionVersion>) -> FoodSync {
+    let portions = for p in rows { sync_wire.PortionSync { uid: p.uid, name: p.name, grams: p.grams } };
+    FoodSync { uid: r.uid, name: r.name, manufacturer_uid: r.maker, is_favorite: option_or(r.favorite, false),
+        basis: r.basis, kcal: r.kcal, protein: r.protein, fat: r.fat, carbs: r.carbs, standard_portion_grams: r.weight,
+        source: r.source, use_count: option_or(r.uses, 0), last_used_at: r.last_used, is_archived: r.archived,
+        edited_at: r.edited, portions: portions, barcode: r.barcode }
+}
+
+handler sync_pull_page(since: Option<string>, start: Option<string>, limit: Option<string>, trace: string)
+    -> Result<HttpResponse, DbError>
+caps(auth.user, db.read(SyncCounters, Manufacturers, Foods, FoodUserStates, Portions, Entries)) {
+    match sync_page.parse(option_or(since, ""), option_or(start, ""), option_or(limit, "")) {
+        Result::Err(e) => Result::Ok(validation_problem(e, trace)),
+        Result::Ok(w) => transaction(read) {
+            let high = sync_high()?;
+            let reset = w.after > high;
+            let lo = if reset { 0 } else { w.after };
+            let n = w.take + 1;
+            let shared = food_seqs(lo, high, n)?;
+            let personal = state_seqs(lo, high, n)?;
+            let page = sync_page.boundary(w.take, high, maker_seqs(lo, high, n)?, shared, personal, entry_seqs(lo, high, n)?);
+            let hi = page.cursor;
+            // Idle polling and entry-only pages need no catalogue scan.
+            let rows: List<PullFoodRow> = if sync_page.includes(shared, hi) || sync_page.includes(personal, hi) {
+                pull_foods(lo, hi)?
+            } else { [] };
+            let foods = for r in rows { to_food_sync(r, portion_versions(r.id)?) };
+            let view = SyncPullView { cursor: hi, has_more: page.has_more, reset: reset,
+                manufacturers: pull_makers(lo, hi)?, foods: foods, entries: pull_entries(lo, hi, w.start, EntryKind::Quick)?,
+                deleted_entries: pull_deleted(lo, hi)?, entries_outside_window: pull_outside(lo, hi, w.start)? };
+            Result::Ok(HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(view)))
+        },
+    }
+}
+
+route sync_pull GET "/api/sync/pull" auth(user) trace(ctx)
+    query(since: Option<string>, entriesFrom: Option<string>, limit: Option<string>)
+    -> sync_pull_page(since, entriesFrom, limit, ctx)
+
+// ===========================================================================
+// Health and identity. The session reader is private to the signed-cookie host.
+// Neither the credential projection nor the stamp has a wire codec.
+// ===========================================================================
+
+struct SessionRow { stamp: string, enabled: bool, admin: bool }
+struct LoginRow {
+    id: Uuid, key: string, hash: Option<string>, stamp: string,
+    enabled: bool, admin: bool, username: string,
+}
+struct AccountRow { id: Uuid, username: string, admin: bool, enabled: bool }
+
+@json(camel_case, stj_strict)
+struct HealthView {
+    status: string, api_version: i64, database: string,
+    recognition_enabled: bool, open_food_facts_enabled: bool, voice_entry_enabled: bool,
+}
+
+@json(camel_case, stj_strict)
+struct AuthUser { id: Uuid, username: string, is_admin: bool, is_enabled: bool, is_legacy_owner: bool }
+
+@json(camel_case, stj_strict)
+struct LoginInput { username: Option<string>, password: Option<string> }
+
+@json(camel_case, stj_strict)
+struct CreateUserInput { username: Option<string>, password: Option<string>, @json(default_false) is_admin: bool }
+
+@json(camel_case, stj_strict)
+struct UpdateUserInput { username: Option<string>, @json(default_false) is_admin: bool, @json(default_false) is_enabled: bool }
+
+@json(camel_case, stj_strict)
+struct PasswordInput { password: Option<string> }
+
+query read session_state() -> optional<SessionRow>
+on calcalc_db(Users) scope(session)
+sql """SELECT SecurityStamp, IsEnabled, IsAdmin FROM Users WHERE Id = :tenant_user AND PasswordHash IS NOT NULL"""
+
+query read credential(key: string) -> optional<LoginRow>
+on calcalc_db(Users) scope(login)
+sql """SELECT Id, NormalizedUsername, PasswordHash, SecurityStamp, IsEnabled, IsAdmin, Username
+       FROM Users WHERE NormalizedUsername = :key"""
+
+query read own_account() -> optional<AccountRow>
+on calcalc_db(Users) scope(tenant)
+sql """SELECT Id, Username, IsAdmin, IsEnabled FROM Users WHERE Id = :tenant_user"""
+
+fn auth_user(r: AccountRow) -> AuthUser {
+    AuthUser { id: r.id, username: r.username, is_admin: r.admin, is_enabled: r.enabled,
+        is_legacy_owner: uuid_to_string(r.id) == "4ca1ca1c-0000-4000-8000-000000000001" }
+}
+
+fn account_response(r: AccountRow) -> HttpResponse {
+    HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(auth_user(r)))
+}
+
+fn valid_username(name: string) -> bool {
+    str_utf16_len(name) <= 64 && str_trim(name) != "" && !str_has_control(name)
+}
+
+fn valid_password(plain: string) -> bool {
+    let n = str_utf16_len(plain);
+    n >= 12 && n <= 128
+}
+
+// These routes use required Minimal API body binding, not JsonBody.ReadAsync.
+fn binding_failure(error: BodyDecodeError) -> HttpResponse { HttpResponse::Empty(400) }
+fn admin_binding_failure(error: BodyDecodeError, trace: string) -> HttpResponse { binding_failure(error) }
+
+handler health_status() -> HttpResponse caps(auth.optional, db.probe, config.read) {
+    let db = if database_available() { "ok" } else { "error" };
+    let recognize = option_is_some(auth_current_user()) && hermes_on() && credential_active();
+    let view = HealthView { status: "ok", api_version: config_api_version(7), database: db,
+        recognition_enabled: recognize, open_food_facts_enabled: upstream_enabled("openFoodFacts"),
+        voice_entry_enabled: recognize && bearer_enabled() };
+    HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(view))
+}
+
+handler current_account() -> Result<HttpResponse, DbError> caps(auth.user, db.read(Users)) {
+    Result::Ok(match own_account()? {
+        Option::None => HttpResponse::Empty(401),
+        Option::Some(r) => account_response(r),
+    })
+}
+
+handler denied_login() -> HttpResponse caps(rate.limit) {
+    do rate_limit_record_failure();
+    HttpResponse::Empty(401)
+}
+
+handler sign_in(input: LoginInput) -> Result<HttpResponse, DbError>
+caps(auth.lookup, db.read(Users), crypto.password, auth.session, http.request, rate.limit) {
+    let raw = option_or(input.username, "");
+    let plain = option_or(input.password, "");
+    let valid_name = valid_username(raw);
+    let key = if valid_name { str_to_upper(str_trim(raw)) } else { "" };
+    // Reserve before lookup or password work, even for the shared invalid-name
+    // bucket. Like the reference, reject malformed credentials after admission.
+    if !rate_limit_check(key, client_ip()) {
+        Result::Ok(http_header(HttpResponse::Empty(429), "Retry-After", "300"))
+    } else if !valid_name || !valid_password(plain) {
+        Result::Ok(denied_login())
+    } else {
+        let row = credential(key)?;
+        let encoded = match row { Option::Some(r) => option_or(r.hash, ""), Option::None => "" };
+        // Verify even for unknown/disabled users. Like the reference sign-in,
+        // accept a rehash recommendation without rewriting the stamp or hash.
+        let verified = match password_verify_pbkdf2(encoded, plain) {
+            PasswordVerify::Invalid => false,
+            PasswordVerify::Valid => true,
+            PasswordVerify::ValidNeedsRehash => true,
+        };
+        Result::Ok(match row {
+            Option::None => denied_login(),
+            Option::Some(r) => if r.enabled && verified && option_is_some(r.hash) {
+                do rate_limit_reset();
+                let view = AccountRow { id: r.id, username: r.username, admin: r.admin, enabled: r.enabled };
+                session_issue_cookie(account_response(view), r.id, r.stamp)
+            } else { denied_login() },
+        })
+    }
+}
+
+handler sign_out() -> HttpResponse caps(auth.session) {
+    session_clear_cookie(HttpResponse::Empty(204))
+}
+
+route health GET "/api/health" auth(optional) -> health_status()
+route auth_me GET "/api/auth/me" auth(user) -> current_account()
+route auth_login POST "/api/auth/login" auth(public)
+    body(input: LoginInput) on_body_error(binding_failure) -> sign_in(input)
+route auth_logout POST "/api/auth/logout" auth(public) -> sign_out()
+
+// ===========================================================================
+// Administration. Cross-account reads and writes see only identity columns.
+// BEGIN IMMEDIATE serializes validation and save, including duplicate races.
+// ===========================================================================
+
+query read all_accounts() -> many<AccountRow>
+on calcalc_db(Users) scope(admin)
+sql """SELECT Id, Username, IsAdmin, IsEnabled FROM Users ORDER BY Username"""
+
+query read find_account(id: Uuid) -> optional<AccountRow>
+on calcalc_db(Users) scope(admin)
+sql """SELECT Id, Username, IsAdmin, IsEnabled FROM Users WHERE Id = :id"""
+
+query read account_with_name(key: string) -> optional<Uuid>
+on calcalc_db(Users) scope(admin)
+sql """SELECT Id FROM Users WHERE NormalizedUsername = :key"""
+
+query read other_admin(id: Uuid) -> optional<Uuid>
+on calcalc_db(Users) scope(admin)
+sql """SELECT Id FROM Users WHERE Id <> :id AND IsAdmin AND IsEnabled LIMIT 1"""
+
+query write insert_account(id: Uuid, name: string, key: string, hash: string, stamp: string, admin: bool, enabled: bool) -> unit
+on calcalc_db(Users) scope(admin)
+sql """INSERT INTO Users (Id, Username, NormalizedUsername, PasswordHash, SecurityStamp, IsAdmin, IsEnabled)
+       VALUES (:id, :name, :key, :hash, :stamp, :admin, :enabled)"""
+
+query write change_account(id: Uuid, name: string, key: string, admin: bool, enabled: bool, stamp: string) -> unit
+on calcalc_db(Users) scope(admin)
+sql """UPDATE Users SET Username = :name, NormalizedUsername = :key, IsAdmin = :admin,
+       IsEnabled = :enabled, SecurityStamp = :stamp WHERE Id = :id"""
+
+query write set_password(id: Uuid, hash: string, stamp: string) -> affected_rows
+on calcalc_db(Users) scope(admin)
+sql """UPDATE Users SET PasswordHash = :hash, SecurityStamp = :stamp WHERE Id = :id"""
+
+fn bad_username(trace: string) -> HttpResponse { field_error("username", "Use 1-64 non-control characters.", trace) }
+fn bad_password(trace: string) -> HttpResponse { field_error("password", "Use 12-128 characters.", trace) }
+fn taken_username(trace: string) -> HttpResponse { field_error("username", "Already in use.", trace) }
+
+handler new_stamp() -> string in transaction(write) caps(rand.uuid) { str_replace(uuid_to_string(uuid_new_v4()), "-", "") }
+
+handler list_accounts() -> Result<HttpResponse, DbError> caps(auth.admin, db.read(Users)) {
+    let users = for r in all_accounts()? { auth_user(r) };
+    Result::Ok(HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(users)))
+}
+
+handler create_account(input: CreateUserInput, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.admin, db.read(Users), db.write(Users), crypto.password, rand.uuid) {
+    let raw = option_or(input.username, "");
+    let plain = option_or(input.password, "");
+    if !valid_username(raw) { Result::Ok(bad_username(trace)) }
+    else if !valid_password(plain) { Result::Ok(bad_password(trace)) }
+    else {
+        let name = str_trim(raw);
+        let key = str_to_upper(name);
+        let hash = password_hash_pbkdf2(plain);
+        transaction(write) {
+            if option_is_some(account_with_name(key)?) { Result::Ok(taken_username(trace)) }
+            else {
+                let id = uuid_new_v4();
+                do insert_account(id, name, key, hash, new_stamp(), input.is_admin, true)?;
+                let row = AccountRow { id: id, username: name, admin: input.is_admin, enabled: true };
+                let location = str_concat("/api/admin/users/", uuid_to_string(id));
+                Result::Ok(HttpResponse::Created(location, "application/json; charset=utf-8", json_encode(auth_user(row))))
+            }
+        }
+    }
+}
+
+handler update_account(id: Uuid, input: UpdateUserInput, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.admin, db.read(Users), db.write(Users), rand.uuid) {
+    let raw = option_or(input.username, "");
+    if !valid_username(raw) { Result::Ok(bad_username(trace)) }
+    else {
+        transaction(write) {
+            match find_account(id)? {
+                Option::None => Result::Ok(HttpResponse::Empty(404)),
+                Option::Some(old) => {
+                    // Self-demotion is legal when another enabled administrator remains.
+                    let removing = old.admin && old.enabled && (!input.is_admin || !input.is_enabled);
+                    if removing && !option_is_some(other_admin(id)?) {
+                        Result::Ok(problem_conflict("At least one enabled administrator is required.", trace))
+                    } else {
+                        let name = str_trim(raw);
+                        let key = str_to_upper(name);
+                        if option_or(account_with_name(key)?, id) != id { Result::Ok(taken_username(trace)) }
+                        else {
+                            do change_account(id, name, key, input.is_admin, input.is_enabled, new_stamp())?;
+                            let row = AccountRow { id: id, username: name, admin: input.is_admin, enabled: input.is_enabled };
+                            Result::Ok(account_response(row))
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+handler reset_password(id: Uuid, input: PasswordInput, trace: string) -> Result<HttpResponse, DbError>
+caps(auth.admin, db.write(Users), rand.uuid, crypto.password) {
+    let plain = option_or(input.password, "");
+    if !valid_password(plain) { Result::Ok(bad_password(trace)) }
+    else {
+        let hash = password_hash_pbkdf2(plain);
+        transaction(write) {
+            let changed = set_password(id, hash, new_stamp())?;
+            Result::Ok(HttpResponse::Empty(if changed == 0 { 404 } else { 204 }))
+        }
+    }
+}
+
+route admin_users GET "/api/admin/users" auth(admin) -> list_accounts()
+route admin_create POST "/api/admin/users" auth(admin) trace(ctx)
+    body(input: CreateUserInput) on_body_error(admin_binding_failure) -> create_account(input, ctx)
+route admin_update PUT "/api/admin/users/{id:guid}" auth(admin) trace(ctx) on_path_error(bad_route)
+    body(input: UpdateUserInput) on_body_error(admin_binding_failure) -> update_account(id, input, ctx)
+route admin_password POST "/api/admin/users/{id:guid}/password" auth(admin) trace(ctx) on_path_error(bad_route)
+    body(input: PasswordInput) on_body_error(admin_binding_failure) -> reset_password(id, input, ctx)
+
+// External lookups. Neither messages nor credentials enter SQLite or error details.
+struct RequestIds { trace: string, correlation: string }
+@json(camel_case, omit_null, stj_strict)
+struct LookupProblem {
+    @json("type") problem_type: Option<string>, title: string, status: i64, detail: string,
+    category: string, correlation_id: string, trace_id: string, reason: Option<JsonValue>,
+}
+
+handler request_ids(trace: string) -> RequestIds caps(rand.uuid) {
+    RequestIds { trace: trace, correlation: str_replace(uuid_to_string(uuid_new_v4()), "-", "") }
+}
+fn lookup_problem(ids: RequestIds, code: i64, title: string, detail: string, category: string,
+    reason: Option<JsonValue>) -> HttpResponse {
+    let section = match code {
+        400 => "15.5.1", 403 => "15.5.4", 404 => "15.5.5", 413 => "15.5.14", 415 => "15.5.16",
+        502 => "15.6.3", 504 => "15.6.5", _ => "",
+    };
+    let uri: Option<string> = if code == 422 { Option::Some("https://tools.ietf.org/html/rfc4918#section-11.2") }
+        else if section == "" { Option::None }
+        else { Option::Some(str_concat("https://tools.ietf.org/html/rfc9110#section-", section)) };
+    let problem = LookupProblem { problem_type: uri, title: title, status: code, detail: detail, category: category,
+        correlation_id: ids.correlation, trace_id: ids.trace, reason: reason };
+    HttpResponse::Json(code, "application/problem+json", json_encode(problem))
+}
+fn failure(ids: RequestIds, code: i64, title: string, detail: string, category: string) -> HttpResponse {
+    lookup_problem(ids, code, title, detail, category, Option::None)
+}
+fn lookup_ok(data: string) -> HttpResponse { HttpResponse::Json(200, "application/json; charset=utf-8", data) }
+fn off_error(ids: RequestIds, error: string) -> HttpResponse {
+    match error {
+        "not_found" => failure(ids, 404, "Not found", "Open Food Facts doesn't have this product.", error),
+        "disabled" => failure(ids, 404, "Not found", "The Open Food Facts lookup is off.", error),
+        "rate_limited" => failure(ids, 429, "Too many lookups", "Too many Open Food Facts lookups; try again in a minute.", error),
+        "timeout" => failure(ids, 504, "Open Food Facts timeout", "Open Food Facts did not answer in time.", error),
+        "unreachable" => failure(ids, 502, "Open Food Facts error", "Open Food Facts could not be reached.", error),
+        "upstream_error" => failure(ids, 502, "Open Food Facts error", "Open Food Facts answered with an error.", error),
+        _ => failure(ids, 502, "Open Food Facts error", "Open Food Facts did not return a usable answer.", "invalid_response"),
+    }
+}
+handler lookup_barcode(barcode: string, trace: string) -> HttpResponse caps(http.client(openFoodFacts), rand.uuid) {
+    let reading = barcodes.read(barcode);
+    match reading.code {
+        Option::None => field_error("barcode", option_or(reading.error, "Barcode must be 8, 12 or 13 digits"), trace),
+        Option::Some(code) => {
+            let ids = request_ids(trace);
+            match http_request("openFoodFacts", "GET", off_mapper.path(code), map_empty(), "", 0) {
+                Result::Err(e) => off_error(ids, e),
+                Result::Ok(reply) => match off_mapper.lookup(code, reply.status, reply.body) {
+                    Result::Err(e) => off_error(ids, e), Result::Ok(view) => lookup_ok(json_encode(view)),
+                },
+            }
+        },
+    }
+}
+route off_lookup GET "/api/barcodes/{barcode:string}/openfoodfacts" auth(user) trace(ctx) -> lookup_barcode(barcode, ctx)
+
+// Inference checks run before binding the request. The shared gate only covers
+// chat completions, not uploads, validation, candidate queries or health probes.
+handler hermes_on() -> bool caps(config.read) {
+    upstream_enabled("hermes") && str_trim(config_string("provider", "")) != "" && str_trim(config_string("model", "")) != ""
+        && config_int("maxImageBytes", 2000000) > 0 && config_int("entryTextTimeoutMs", 120000) > 0
+}
+fn ai_forbidden(ids: RequestIds) -> HttpResponse {
+    failure(ids, 403, "Forbidden", "AI recognition is not available for this account", "recognition_disabled")
+}
+handler admission(ids: RequestIds, voice: bool) -> Option<HttpResponse> caps(config.read, db.probe) {
+    if !credential_active() { Option::Some(ai_forbidden(ids)) }
+    else if !hermes_on() || (voice && !bearer_enabled()) {
+        let detail = if voice { "Voice entry is not configured." } else { "Label recognition is not configured." };
+        Option::Some(failure(ids, 404, "Not found", detail, "recognition_disabled"))
+    } else { Option::None }
+}
+
+@json(camel_case, stj_strict) struct UpstreamHealth { enabled: bool, status: string, http_status: Option<i64> }
+fn health_reply(status: string, code: Option<i64>) -> HttpResponse {
+    lookup_ok(json_encode(UpstreamHealth { enabled: status != "disabled", status: status, http_status: code }))
+}
+handler check_hermes(trace: string) -> HttpResponse caps(config.read, db.probe, rand.uuid, http.client(hermes)) {
+    if !credential_active() { ai_forbidden(request_ids(trace)) }
+    else if !hermes_on() { health_reply("disabled", Option::None) } else {
+        match http_probe("hermes", "/v1/models", 3000) {
+            Result::Err(e) => health_reply(e, Option::None),
+            Result::Ok(r) => {
+                let status = if r.status == 200 { "ok" } else if r.status == 401 || r.status == 403 { "unauthorized" } else { "upstream_error" };
+                health_reply(status, Option::Some(r.status))
+            },
+        }
+    }
+}
+route hermes_health GET "/api/health/hermes" auth(user) trace(ctx) -> check_hermes(ctx)
+
+fn bad_ai_input(ids: RequestIds, detail: string) -> HttpResponse { failure(ids, 400, "Bad request", detail, "bad_request") }
+fn bad_answer(ids: RequestIds, detail: string) -> HttpResponse { failure(ids, 502, "Hermes error", detail, "invalid_response") }
+fn chat_error(ids: RequestIds, error: string) -> HttpResponse {
+    match error {
+        "busy" => failure(ids, 429, "Busy", "Recognition already running.", error),
+        "timeout" => failure(ids, 504, "Hermes timeout", "Hermes did not answer in time.", error),
+        "unreachable" => failure(ids, 502, "Hermes error", "Hermes could not be reached.", error),
+        "upstream_error" => failure(ids, 502, "Hermes error", "Hermes answered with an error.", error),
+        _ => bad_answer(ids, "Hermes did not return a complete answer."),
+    }
+}
+handler complete_chat(ids: RequestIds, prompt: prompts.Prompt, timeout: i64) -> Result<JsonValue, HttpResponse>
+caps(config.read, http.client(hermes)) {
+    let payload = prompts.chat(prompt, config_string("provider", ""), config_string("model", ""), config_string("reasoningEffort", ""));
+    let headers: Map<string, string> = map_empty();
+    let json_headers = map_set(headers, "Content-Type", "application/json; charset=utf-8");
+    match http_request("hermes", "POST", "/v1/chat/completions", json_headers, payload, timeout) {
+        Result::Err(e) => Result::Err(chat_error(ids, e)),
+        Result::Ok(reply) => match recognition.complete(reply.status, reply.body) {
+            Result::Err(e) => Result::Err(chat_error(ids, e)),
+            Result::Ok(answer) => Result::Ok(recognition.document(answer)),
+        },
+    }
+}
+
+fn valid_proposal(p: recognition.Proposal) -> bool {
+    let basis = if p.basis == "PerPortion" { NutritionBasis::PerPortion } else { NutritionBasis::Per100g };
+    let input = FoodInput { name: Option::Some(p.name), manufacturer_id: Option::None, basis: Option::Some(basis),
+        kcal: p.kcal, protein: p.protein, fat: p.fat, carbs: p.carbs, standard_portion_grams: p.portion_grams,
+        is_favorite: false, source: Option::Some(FoodSource::Label), portions: Option::None, barcode: Option::None };
+    try_overflow { map_is_empty(check_food_values(input, "", no_errors())) } else { false }
+}
+handler read_label(ids: RequestIds, prompt: prompts.Prompt, photo: bool) -> Result<recognition.Proposal, HttpResponse>
+caps(config.read, http.client(hermes)) {
+    let doc = complete_chat(ids, prompt, 0)?;
+    if recognition.unreadable(doc) {
+        let title = if photo { "Label not readable" } else { "No estimate" };
+        let detail = if photo { "The nutrition values on the label could not be read." }
+            else { "The nutrition values could not be estimated from the name." };
+        let reason = recognition.reason(doc);
+        Result::Err(lookup_problem(ids, 422, title, detail, "unreadable", Option::Some(reason)))
+    } else {
+        let invalid = bad_answer(ids, if photo { "The answer was not a usable label reading." } else { "The answer was not a usable estimate." });
+        match recognition.label(doc) {
+            Option::None => Result::Err(invalid),
+            Option::Some(p) => if valid_proposal(p) { Result::Ok(p) } else { Result::Err(invalid) },
+        }
+    }
+}
+
+fn json_media(raw: string) -> bool {
+    let media = str_to_lower(str_trim(str_slice(raw, 0, option_or(str_index_of_ci(raw, ";"), str_len(raw)))));
+    media == "application/json" || (str_contains(media, "/") && str_ends_with(media, "+json"))
+}
+handler json_text() -> string caps(http.request) {
+    if !json_media(option_or(request_header("content-type"), "")) { "" } else {
+        match request_body() { Result::Ok(bytes) => option_or(bytes_utf8(bytes), ""), Result::Err(_) => "" }
+    }
+}
+@json(camel_case, stj_strict) struct EstimateView { correlation_id: string, proposal: recognition.Proposal }
+handler estimate_by_name(trace: string) -> HttpResponse caps(config.read, db.probe, rand.uuid, http.request, http.client(hermes)) {
+    let ids = request_ids(trace);
+    match admission(ids, false) {
+        Option::Some(rejected) => rejected,
+        Option::None => match recognition.estimate(json_text()) {
+            Result::Err(e) => bad_ai_input(ids, e),
+            Result::Ok(data) => match read_label(ids, prompts.estimate(data), false) {
+                Result::Err(e) => e,
+                Result::Ok(p) => lookup_ok(json_encode(EstimateView { correlation_id: ids.correlation, proposal: p })),
+            },
+        },
+    }
+}
+route by_name POST "/api/recognitions/by-name" auth(user) trace(ctx) -> estimate_by_name(ctx)
+
+fn upload_error(ids: RequestIds, error: string, max: i64) -> HttpResponse {
+    match error {
+        "too_large" => failure(ids, 413, "Image too large", str_concat("The photo is larger than ", str_concat(i64_to_string(max), " bytes.")), "image_too_large"),
+        "media_type" => bad_ai_input(ids, "Send the photo as the multipart form field 'image'."),
+        "missing" => bad_ai_input(ids, "The form field 'image' is missing."),
+        _ => bad_ai_input(ids, "The multipart body could not be read."),
+    }
+}
+handler photo_label(ids: RequestIds) -> Result<recognition.Proposal, HttpResponse> caps(http.request, config.read, http.client(hermes)) {
+    let max = config_int("maxImageBytes", 2000000);
+    match multipart_file("image", max) {
+        Result::Err(e) => Result::Err(upload_error(ids, e, max)),
+        Result::Ok(part) => {
+            let media = recognition.media(part.bytes);
+            if media == "" { Result::Err(failure(ids, 415, "Unsupported image", "Only JPEG, PNG and WebP photos are accepted.", "unsupported_image")) }
+            else { read_label(ids, prompts.photo(media, part.bytes), true) }
+        },
+    }
+}
+query read matched_maker(key: string) -> optional<i64> on calcalc_db(Manufacturers) scope(shared)
+sql """SELECT Id FROM Manufacturers WHERE SearchName = :key AND NOT IsArchived LIMIT 1"""
+
+@json(camel_case, stj_strict) struct RecognitionView {
+    correlation_id: string, proposal: recognition.Proposal, manufacturer_id: Option<i64>, candidates: List<FoodSearchItem>,
+}
+struct Ranked { first: List<FoodRow>, other: List<FoodRow> }
+handler recognize_photo(trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, db.read(Foods, Manufacturers, FoodUserStates, Portions), db.probe, config.read, rand.uuid, http.request, http.client(hermes)) {
+    let ids = request_ids(trace);
+    match admission(ids, false) {
+        Option::Some(e) => Result::Ok(e),
+        Option::None => match photo_label(ids) {
+            Result::Err(e) => Result::Ok(e),
+            Result::Ok(p) => transaction(read) {
+                let maker: Option<i64> = match p.manufacturer {
+                    Option::None => Option::None, Option::Some(name) => matched_maker(normalize_search(name))?,
+                };
+                let codes = barcodes.read(p.name);
+                let rows = search_foods(normalize_search(p.name), codes.code, codes.other, 50)?;
+                let groups = for row in rows fold g = Ranked { first: [], other: [] } {
+                    if option_is_some(maker) && row.manufacturer_id == maker {
+                        Ranked { first: list_push(g.first, row), other: g.other }
+                    } else { Ranked { first: g.first, other: list_push(g.other, row) } }
+                };
+                let candidates: List<FoodSearchItem> = for r in list_concat(groups.first, groups.other) fold acc = [] {
+                    if list_len(acc) == 5 { acc } else { list_push(acc, search_item(r, food_portions(r.id)?)) }
+                };
+                Result::Ok(lookup_ok(json_encode(RecognitionView { correlation_id: ids.correlation, proposal: p,
+                    manufacturer_id: maker, candidates: candidates })))
+            },
+        },
+    }
+}
+route photo POST "/api/recognitions" auth(user) trace(ctx) -> recognize_photo(ctx)
+
+// Voice history uses the caller's tenant and excludes the day being logged.
+// MCP history uses a different principal, order, interval and null/time encoding.
+@json(camel_case, omit_null, stj_strict)
+struct McpEntry {
+    date: Date, logged_at: Instant, food_uid: Uuid, food_name: string,
+    grams: Option<decimal96>, portion_fraction: Option<decimal96>, kcal: decimal96,
+}
+@json(camel_case, stj_strict)
+struct PriorEntry {
+    date: Date, logged_at: string, food_uid: Uuid, food_name: string,
+    grams: Option<decimal96>, portion_fraction: Option<decimal96>, kcal: decimal96,
+}
+@json(camel_case, stj_strict) struct VoiceData { text: string, date: Date, recent_entries: List<PriorEntry> }
+query read prior_entries(first: Date, day: Date, kind: EntryKind) -> many<McpEntry>
+on calcalc_db(Entries, Foods) scope(tenant)
+sql """
+    SELECT e.Date, e.LoggedAt, f.Uid, e.FoodName, e.Grams, e.PortionFraction, e.Kcal
+    FROM Entries e JOIN Foods f ON f.Id = e.FoodId
+    WHERE e.UserId = :tenant_user AND e.DeletedAt IS NULL AND e.Kind = :kind AND e.Date >= :first AND e.Date < :day
+    ORDER BY e.Date DESC, e.LoggedAt DESC LIMIT 200
+"""
+query read recent_entries(first: Date, last: Date, kind: EntryKind) -> many<McpEntry>
+on calcalc_db(Entries, Foods) scope(tenant)
+sql """
+    SELECT e.Date, e.LoggedAt, f.Uid, e.FoodName, e.Grams, e.PortionFraction, e.Kcal
+    FROM Entries e JOIN Foods f ON f.Id = e.FoodId
+    WHERE e.UserId = :tenant_user AND e.DeletedAt IS NULL AND e.Kind = :kind AND e.Date >= :first AND e.Date <= :last
+    ORDER BY e.Date, e.LoggedAt
+"""
+
+@json(camel_case, omit_null, stj_strict)
+struct McpFood {
+    uid: Uuid, name: string, manufacturer: Option<string>, basis: NutritionBasis, kcal: decimal96, protein: decimal96,
+    fat: decimal96, carbs: decimal96, standard_portion_grams: Option<decimal96>, barcode: Option<string>,
+}
+query read active_catalog_item(uid: Uuid) -> optional<McpFood>
+on calcalc_db(Foods, Manufacturers) scope(shared)
+sql """
+    SELECT f.Uid, f.Name, m.Name, f.Basis, f.Kcal, f.Protein, f.Fat, f.Carbs, f.StandardPortionGrams, f.Barcode
+    FROM Foods f LEFT JOIN Manufacturers m ON f.ManufacturerId = m.Id
+    WHERE f.Uid = :uid AND NOT f.IsArchived
+"""
+@json(camel_case, stj_strict)
+struct VoiceItem {
+    spoken_name: string, food_uid: Uuid, name: string, manufacturer_name: Option<string>, basis: NutritionBasis,
+    standard_portion_grams: Option<decimal96>, grams: Option<decimal96>, portion_fraction: Option<decimal96>,
+    ml_as_grams: bool, totals: Option<TotalsView>,
+}
+@json(camel_case, stj_strict) struct VoiceView { correlation_id: string, items: List<VoiceItem>, not_found: List<string> }
+
+fn voice_item(item: recognition.Item, f: McpFood) -> VoiceItem {
+    let per = f.basis == NutritionBasis::PerPortion;
+    let weight = f.standard_portion_grams;
+    let g = checked_value(weight);
+    let amount = calcalc_core.resolve_entry_text_amount(per, option_is_some(weight), g,
+        option_is_some(item.amount), checked_value(item.amount), item.unit);
+    let grams: Option<decimal96> = if amount.has_grams { Option::Some(amount.grams) } else { Option::None };
+    let fraction: Option<decimal96> = if amount.has_fraction { Option::Some(amount.fraction) } else { Option::None };
+    let kept = amount.has_grams || amount.has_fraction;
+    let totals: Option<TotalsView> = if !kept { Option::None } else {
+        let values = calcalc_core.NutritionValues { kcal: f.kcal, protein: f.protein, fat: f.fat, carbs: f.carbs };
+        let only = calcalc_core.is_portion_only(per, option_is_some(weight));
+        let base = if only { values } else { calcalc_core.per100g(values, per, option_is_some(weight), g) };
+        let t = food_amount(base, only, weight, grams, fraction).totals;
+        Option::Some(TotalsView { kcal: t.kcal, protein: t.protein, fat: t.fat, carbs: t.carbs })
+    };
+    VoiceItem { spoken_name: item.spoken_name, food_uid: f.uid, name: f.name, manufacturer_name: f.manufacturer,
+        basis: f.basis, standard_portion_grams: weight, grams: grams, portion_fraction: fraction,
+        ml_as_grams: item.unit == 2 && kept, totals: totals }
+}
+
+handler resolve_voice(ids: RequestIds, items: List<recognition.Item>) -> Result<HttpResponse, DbError>
+caps(db.read(Foods, Manufacturers)) {
+    transaction(read) {
+        let start = VoiceView { correlation_id: ids.correlation, items: [], not_found: [] };
+        let view = for p in items fold acc = start {
+            let food: Option<McpFood> = match p.uid {
+                Option::Some(uid) => active_catalog_item(uid)?, Option::None => Option::None,
+            };
+            match food {
+                Option::None => VoiceView { correlation_id: ids.correlation, items: acc.items,
+                    not_found: list_push(acc.not_found, p.spoken_name) },
+                Option::Some(f) => VoiceView { correlation_id: ids.correlation, items: list_push(acc.items, voice_item(p, f)),
+                    not_found: acc.not_found },
+            }
+        };
+        Result::Ok(lookup_ok(json_encode(view)))
+    }
+}
+
+handler entry_text(trace: string) -> Result<HttpResponse, DbError>
+caps(auth.user, db.read(Entries, Foods, Manufacturers), db.probe, config.read, clock.local, rand.uuid, http.request, http.client(hermes)) {
+    let ids = request_ids(trace);
+    match admission(ids, true) {
+        Option::Some(e) => Result::Ok(e),
+        Option::None => match recognition.voice(json_text(), clock_local_today()) {
+            Result::Err(e) => Result::Ok(bad_ai_input(ids, e)),
+            Result::Ok(input) => {
+                let entries = prior_entries(date_shift(input.date, -7), input.date, EntryKind::Food)?;
+                let history = for e in entries {
+                    PriorEntry { date: e.date, logged_at: str_replace(instant_to_string(e.logged_at), "Z", ""),
+                        food_uid: e.food_uid, food_name: e.food_name, grams: e.grams, portion_fraction: e.portion_fraction, kcal: e.kcal }
+                };
+                let data = VoiceData { text: input.text, date: input.date, recent_entries: history };
+                match complete_chat(ids, prompts.voice(json_encode(data)), config_int("entryTextTimeoutMs", 120000)) {
+                    Result::Err(e) => Result::Ok(e),
+                    Result::Ok(doc) => match recognition.items(doc) {
+                        Result::Err(_) => Result::Ok(bad_answer(ids, "The answer was not a usable list of entries.")),
+                        Result::Ok(items) => resolve_voice(ids, items),
+                    },
+                }
+            },
+        },
+    }
+}
+route spoken_entries POST "/api/recognitions/entry-text" auth(user) trace(ctx) -> entry_text(ctx)
+
+// The shared catalogue deliberately does not join any user's state. Only the
+// history tool needs tenant access and auth(bearer) binds the configured owner.
+query read shared_catalog(q: string, code: Option<string>, other: Option<string>, n: i64) -> many<McpFood>
+on calcalc_db(Foods, Manufacturers) scope(shared)
+sql """
+    SELECT f.Uid, f.Name, m.Name, f.Basis, f.Kcal, f.Protein, f.Fat, f.Carbs, f.StandardPortionGrams, f.Barcode
+    FROM Foods f LEFT JOIN Manufacturers m ON f.ManufacturerId = m.Id
+    WHERE NOT f.IsArchived AND (f.Barcode = :code OR f.Barcode = :other
+        OR INSTR(f.SearchName, :q) > 0 OR INSTR(m.SearchName, :q) > 0)
+    ORDER BY CASE WHEN f.Barcode = :code OR f.Barcode = :other THEN 0 ELSE 1 END,
+             CASE WHEN f.Barcode = :code OR f.Barcode = :other THEN f.Id ELSE 0 END,
+             (INSTR(f.SearchName, :q) = 1) DESC, f.Name, f.Id LIMIT :n
+"""
+@json(stj_strict) struct McpEntries { from: Date, to: Date, capped: bool, entries: List<McpEntry> }
+
+handler call_tool(id: JsonValue, params: JsonValue, direct: bool) -> Result<string, DbError>
+caps(auth.user, db.read(Entries, Foods, Manufacturers)) {
+    let name = mcp_protocol.text(params, "name");
+    let args = json_field(params, "arguments");
+    if !option_is_some(json_as_string(json_field(params, "name"))) || (!json_is_null(args) && !json_is_object(args)) {
+        Result::Ok(mcp_protocol.error(id, -32603, "An error occurred."))
+    } else if name == "search_foods" {
+        let take = mcp_protocol.take(args);
+        if !mcp_protocol.string_argument(args, "query") || !option_is_some(take) {
+            Result::Ok(mcp_protocol.tool(id, "An error occurred invoking 'search_foods'.", true, direct))
+        } else {
+            let raw = mcp_protocol.text(args, "query");
+            let codes = barcodes.read(raw);
+            let rows = shared_catalog(normalize_search(raw), codes.code, codes.other, option_or(take, 10))?;
+            Result::Ok(mcp_protocol.tool(id, json_encode(rows), false, direct))
+        }
+    } else if name == "recent_entries" && (!mcp_protocol.string_argument(args, "from") || !mcp_protocol.string_argument(args, "to")) {
+        Result::Ok(mcp_protocol.tool(id, "An error occurred invoking 'recent_entries'.", true, direct))
+    } else if name == "recent_entries" {
+        match mcp_protocol.range(args) {
+            Result::Err(e) => Result::Ok(mcp_protocol.tool(id, str_concat("An error occurred invoking 'recent_entries': ", e), true, direct)),
+            Result::Ok(span) => {
+                let rows = recent_entries(span.first, span.last, EntryKind::Food)?;
+                let result = McpEntries { from: span.first, to: span.last, capped: span.capped, entries: rows };
+                Result::Ok(mcp_protocol.tool(id, json_encode(result), false, direct))
+            },
+        }
+    } else { Result::Ok(mcp_protocol.error(id, -32602, str_concat("Unknown tool: '", str_concat(name, "'")))) }
+}
+
+fn event_headers(res: HttpResponse) -> HttpResponse {
+    let cache = http_header(res, "Cache-Control", "no-cache,no-store");
+    http_header(http_header(cache, "Content-Encoding", "identity"), "X-Accel-Buffering", "no")
+}
+fn transport_error(code: i64, data: string) -> HttpResponse { HttpResponse::Json(code, "application/json; charset=utf-8", data) }
+handler mcp_request() -> Result<HttpResponse, DbError> caps(auth.user, http.request, db.read(Entries, Foods, Manufacturers)) {
+    if !json_media(option_or(request_header("content-type"), "")) { Result::Ok(HttpResponse::Empty(415)) }
+    else if !request_accepts("application/json") || !request_accepts("text/event-stream") {
+        Result::Ok(transport_error(406, mcp_protocol.error(json_null(), -32000,
+            "Not Acceptable: Client must accept both application/json and text/event-stream")))
+    } else {
+        let rpc = mcp_protocol.parse(json_text());
+        let id = json_field(rpc, "id");
+        let method = mcp_protocol.text(rpc, "method");
+        let params = json_field(rpc, "params");
+        let protocol = option_or(request_header("mcp-protocol-version"), "");
+        let rejection = mcp_protocol.transport(rpc, protocol, option_or(request_header("mcp-method"), ""), option_or(request_header("mcp-name"), ""));
+        let direct = mcp_protocol.modern(params, protocol);
+        if option_is_some(rejection) { Result::Ok(transport_error(400, option_or(rejection, ""))) }
+        else if json_is_null(id) || json_is_null(json_field(rpc, "method")) { Result::Ok(event_headers(HttpResponse::Empty(202))) }
+        else if method == "initialize" && !mcp_protocol.valid_init(params) {
+            Result::Ok(http_header(HttpResponse::Empty(500), "Cache-Control", "no-cache,no-store"))
+        } else if direct && method == "ping" {
+            Result::Ok(transport_error(404, mcp_protocol.error(id, -32601, "Method 'ping' is not available on protocol version '2026-07-28'.")))
+        } else {
+            let data = if method == "tools/call" { call_tool(id, params, direct)? } else { mcp_protocol.dispatch(id, method, params, direct) };
+            let event = str_concat("event: message\ndata: ", str_concat(data, "\n\n"));
+            let status = if direct && method != "tools/list" && method != "tools/call" { 404 } else { 200 };
+            Result::Ok(event_headers(HttpResponse::Json(status, "text/event-stream", event)))
+        }
+    }
+}
+route mcp POST "/mcp" auth(bearer) -> mcp_request()

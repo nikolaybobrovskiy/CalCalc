@@ -493,7 +493,10 @@ $RECYCLE.BIN/
 web/node_modules/
 web/dist/
 web/src/core/generated/
-src/CalCalc.Server/wwwroot/
+build_out/
+dist/
+tools/ak0/runtime_v3/target/
+data/
 *.db
 *.db-shm
 *.db-wal

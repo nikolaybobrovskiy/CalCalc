@@ -1,0 +1,181 @@
+profile data;
+
+// Stateless Streamable HTTP: the SSE data is one JSON-RPC response. Tool text
+// itself contains JSON, not an already escaped or concatenated user string.
+@json(stj_strict) struct Success { result: JsonValue, id: JsonValue, jsonrpc: string }
+@json(stj_strict, omit_null) struct Failure { code: i64, message: string, data: Option<VersionData> }
+@json(stj_strict) struct ErrorReply { error: Failure, id: JsonValue, jsonrpc: string }
+@json(stj_strict) struct VersionData { supported: List<string>, requested: string }
+@json(stj_strict) struct Block { @json("type") tag: string, text: string }
+@json(camel_case, omit_null, stj_strict) struct Content {
+    content: List<Block>, is_error: Option<bool>, result_type: Option<string>, @json("_meta") meta: Option<JsonValue>,
+}
+@json(camel_case, stj_strict) struct StatelessList {
+    tools: JsonValue, ttl_ms: i64, cache_scope: string, result_type: string, @json("_meta") meta: JsonValue,
+}
+@json(camel_case, stj_strict) struct Welcome { protocol_version: string, capabilities: JsonValue, server_info: JsonValue }
+
+export fn parse(s: string) -> JsonValue {
+    let decoded: Result<JsonValue, JsonError> = json_parse(s);
+    match decoded { Result::Ok(v) => v, Result::Err(_) => json_null() }
+}
+export fn text(obj: JsonValue, key: string) -> string { option_or(json_as_string(json_field(obj, key)), "") }
+fn success(id: JsonValue, result: JsonValue) -> string { json_encode(Success { result: result, id: id, jsonrpc: "2.0" }) }
+fn error_data(id: JsonValue, code: i64, message: string, data: Option<VersionData>) -> string {
+    json_encode(ErrorReply { error: Failure { code: code, message: message, data: data }, id: id, jsonrpc: "2.0" })
+}
+export fn error(id: JsonValue, code: i64, message: string) -> string { error_data(id, code, message, Option::None) }
+fn server_meta() -> JsonValue {
+    parse("""{"io.modelcontextprotocol/serverInfo":{"name":"CalCalc.Server","version":"1.0.0.0"}}""")
+}
+export fn tool(id: JsonValue, data: string, failed: bool, modern: bool) -> string {
+    let content = Content { content: [Block { tag: "text", text: data }], is_error: if failed { Option::Some(true) } else { Option::None },
+        result_type: if modern { Option::Some("complete") } else { Option::None },
+        meta: if modern { Option::Some(server_meta()) } else { Option::None } };
+    success(id, parse(json_encode(content)))
+}
+
+fn tools() -> JsonValue {
+    parse("""{"tools":[
+        {"name":"search_foods",
+         "description":"Searches the foods in CalCalc (archived foods are left out). Names that start with the query come first, then the others by name. The text is matched inside the food name and the manufacturer name, ignoring case; search with a short word or the start of a word (for example \"творог\"), not a whole sentence. An 8- or 13-digit barcode finds the food with that barcode. Kcal, protein, fat and carbs are per 100 g when basis is Per100g and per one standard portion when basis is PerPortion.",
+         "inputSchema":{"type":"object","properties":{
+             "query":{"description":"Text to look for in food and manufacturer names, or a barcode.","type":"string"},
+             "limit":{"description":"How many foods to return, 1 to 20; 10 when not given.","type":["integer","null"],"default":null}},"required":["query"]},
+         "annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true}},
+        {"name":"recent_entries",
+         "description":"Lists the food entries the user logged from one date to another (both included, at most 7 days; a longer range is cut to the 7 days that end on 'to'). Each entry has its date, the server time it was logged (UTC), the food's uid and name, the amount (grams, or portionFraction = number of standard portions) and its kcal. Quick entries (kcal typed in without a food) are not listed. Use it for phrases such as \"the same as yesterday\".",
+         "inputSchema":{"type":"object","properties":{
+             "from":{"description":"First day, yyyy-MM-dd.","type":"string"},
+             "to":{"description":"Last day, yyyy-MM-dd; not before 'from'.","type":"string"}},"required":["from","to"]},
+         "annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true}}
+    ]}""")
+}
+
+fn negotiated(v: string) -> bool {
+    v == "2024-11-05" || v == "2025-03-26" || v == "2025-06-18" || v == "2025-11-25"
+}
+fn has(obj: JsonValue, key: string) -> bool {
+    let fields: Result<Map<string, JsonValue>, JsonError> = json_decode(obj);
+    match fields { Result::Ok(m) => map_contains(m, key), Result::Err(_) => false }
+}
+export fn string_argument(args: JsonValue, key: string) -> bool {
+    let v = json_field(args, key);
+    option_is_some(json_as_string(v)) || (json_is_null(v) && has(args, key))
+}
+fn invalid(reason: string) -> string {
+    error(json_null(), -32600, str_concat("Bad Request: The POST body did not contain a valid JSON-RPC message: ", reason))
+}
+fn check_envelope(rpc: JsonValue) -> Option<string> {
+    let id = json_field(rpc, "id");
+    let integer: Result<i64, JsonError> = json_decode(id);
+    let bad_number = match integer { Result::Ok(_) => false, Result::Err(_) => json_is_number(id) };
+    if !json_is_object(rpc) { Option::Some(invalid("Expected StartObject token")) }
+    else if !has(rpc, "jsonrpc") { Option::Some(invalid("Missing jsonrpc version")) }
+    else if text(rpc, "jsonrpc") != "2.0" { Option::Some(invalid("Invalid jsonrpc version")) }
+    else if json_is_null(id) && has(rpc, "id") {
+        Option::Some(invalid("Request id must not be null. Per MCP, a request id must be a non-null string or number; omit the id member entirely to send a notification."))
+    } else if bad_number || (!json_is_null(id) && !json_is_number(id) && !option_is_some(json_as_string(id))) {
+        Option::Some(invalid("requestId must be a string, integer, or null"))
+    } else if !option_is_some(json_as_string(json_field(rpc, "method"))) && !has(rpc, "result") && !has(rpc, "error") {
+        Option::Some(invalid(if json_is_null(id) { "Invalid JSON-RPC message format" } else { "Response must have either result or error" }))
+    } else { Option::None }
+}
+fn header_error(id: JsonValue, header: string, value: string, expected: string) -> Option<string> {
+    if value == "" {
+        Option::Some(error(id, -32020, str_concat("Missing required ", str_concat(header, " header."))))
+    } else if value != expected {
+        let prefix = str_concat("Header mismatch: ", str_concat(header, " header value '"));
+        let detail = str_concat(value, str_concat("' does not match body value '", str_concat(expected, "'.")));
+        Option::Some(error(id, -32020, str_concat(prefix, detail)))
+    } else { Option::None }
+}
+fn mismatch(id: JsonValue, version: string, key: string, expected: string) -> Option<string> {
+    let prefix = str_concat("Bad Request: The MCP-Protocol-Version header value '", str_concat(version, "' does not match body "));
+    let detail = str_concat(key, str_concat(" value '", str_concat(expected, "'.")));
+    Option::Some(error(id, -32020, str_concat(prefix, detail)))
+}
+export fn modern(params: JsonValue, version: string) -> bool {
+    version == "2026-07-28" || (version == "" && text(json_field(params, "_meta"), "io.modelcontextprotocol/protocolVersion") == "2026-07-28")
+}
+export fn transport(rpc: JsonValue, v: string, method_header: string, name_header: string) -> Option<string> {
+    let invalid_request = check_envelope(rpc);
+    let id = json_field(rpc, "id");
+    let method = text(rpc, "method");
+    let params = json_field(rpc, "params");
+    let meta = json_field(params, "_meta");
+    let version = text(meta, "io.modelcontextprotocol/protocolVersion");
+    let requested = text(params, "protocolVersion");
+    if option_is_some(invalid_request) { invalid_request }
+    else if v == "" { Option::None }
+    else if method == "initialize" && requested != "" && requested != v { mismatch(id, v, "params.protocolVersion", requested) }
+    else if negotiated(v) { Option::None }
+    else if v == "2026-07-28" {
+        if version == "" {
+            Option::Some(error(id, -32602, "Requests using protocol version '2026-07-28' must include '_meta/io.modelcontextprotocol/protocolVersion'."))
+        } else if version != v { mismatch(id, v, "_meta/io.modelcontextprotocol/protocolVersion", version) }
+        else if method_header != method { header_error(id, "Mcp-Method", method_header, method) }
+        else if !json_is_object(json_field(meta, "io.modelcontextprotocol/clientCapabilities")) {
+            Option::Some(error(id, -32602, "Requests using protocol version '2026-07-28' must include '_meta/io.modelcontextprotocol/clientCapabilities' as a JSON object."))
+        } else if method == "tools/call" { header_error(id, "Mcp-Name", name_header, text(params, "name")) }
+        else { Option::None }
+    } else {
+        let msg = str_concat("Bad Request: The MCP-Protocol-Version header value '", str_concat(v, "' is not supported."));
+        Option::Some(error_data(id, -32022, msg, Option::Some(VersionData { supported: ["2026-07-28"], requested: v })))
+    }
+}
+export fn valid_init(params: JsonValue) -> bool {
+    let info = json_field(params, "clientInfo");
+    json_is_object(json_field(params, "capabilities")) && option_is_some(json_as_string(json_field(params, "protocolVersion")))
+        && option_is_some(json_as_string(json_field(info, "name"))) && option_is_some(json_as_string(json_field(info, "version")))
+}
+export fn dispatch(id: JsonValue, method: string, params: JsonValue, direct: bool) -> string {
+    if method == "initialize" {
+        let v = text(params, "protocolVersion");
+        if negotiated(v) {
+            let welcome = Welcome { protocol_version: v, capabilities: parse("""{"logging":{},"tools":{}}"""),
+                server_info: parse("""{"name":"CalCalc.Server","version":"1.0.0.0"}""") };
+            success(id, parse(json_encode(welcome)))
+        } else {
+            let msg = str_concat("Protocol version '", str_concat(v, "' is not available through the initialize handshake."));
+            error_data(id, -32022, msg, Option::Some(VersionData {
+                supported: ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], requested: v }))
+        }
+    } else if method == "tools/list" && direct {
+        let listing = StatelessList { tools: json_field(tools(), "tools"), ttl_ms: 0, cache_scope: "private",
+            result_type: "complete", meta: server_meta() };
+        success(id, parse(json_encode(listing)))
+    } else if method == "tools/list" { success(id, tools()) }
+    else if method == "ping" { success(id, parse("{}")) }
+    else { error(id, -32601, str_concat("Method '", str_concat(method, "' is not available."))) }
+}
+
+struct Range { first: Date, last: Date, capped: bool }
+fn day(args: JsonValue, key: string) -> Result<Date, string> {
+    match date_parse_iso(str_trim(text(args, key))) {
+        Result::Ok(d) => Result::Ok(d),
+        Result::Err(_) => Result::Err(str_concat("'", str_concat(key, "' must be a date in the form yyyy-MM-dd."))),
+    }
+}
+export fn range(args: JsonValue) -> Result<Range, string> {
+    let first = day(args, "from")?;
+    let last = day(args, "to")?;
+    let diff = date_day_number(last) - date_day_number(first);
+    if diff < 0 { Result::Err("'to' must not be before 'from'.") } else {
+        Result::Ok(Range { first: if diff > 6 { date_shift(last, -6) } else { first }, last: last, capped: diff > 6 })
+    }
+}
+export fn take(args: JsonValue) -> Option<i64> {
+    let raw = json_field(args, "limit");
+    let n: Result<i64, JsonError> = match json_as_string(raw) {
+        Option::None => json_decode(raw),
+        Option::Some(s) => json_parse(s),
+    };
+    match n {
+        Result::Err(_) => if json_is_null(raw) { Option::Some(10) } else { Option::None },
+        Result::Ok(v) => {
+            if v < -2147483648 || v > 2147483647 { Option::None }
+            else { Option::Some(if v < 1 { 1 } else if v > 20 { 20 } else { v }) }
+        },
+    }
+}

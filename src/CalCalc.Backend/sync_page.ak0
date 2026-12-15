@@ -1,0 +1,37 @@
+profile data;
+
+struct Window { after: i64, start: Date, take: i64 }
+struct Boundary { cursor: i64, has_more: bool }
+
+// Query binding is textual: report every bad field in one validation problem.
+export fn parse(since: string, start: string, limit: string) -> Result<Window, Map<string, List<string>>> {
+    let after = if since == "" { 0 } else { option_or(int64_parse(since), -1) };
+    let take: Option<i64> = if limit == "" { Option::Some(500) } else { int32_parse(limit) };
+    let empty: Map<string, List<string>> = map_empty();
+    let e1 = if after < 0 { map_append_list(empty, "since", "Must be a whole number, 0 or more.") } else { empty };
+    let e = if option_is_some(take) { e1 } else { map_append_list(e1, "limit", "Must be a whole number.") };
+    match date_parse_iso(start) {
+        Result::Err(_) => Result::Err(map_append_list(e, "entriesFrom",
+            if start == "" { "Required." } else { "Use the format yyyy-MM-dd." })),
+        Result::Ok(day) => if !map_is_empty(e) { Result::Err(e) } else {
+            let n = option_or(take, 500);
+            Result::Ok(Window { after: after, start: day, take: if n < 1 { 1 } else if n > 1000 { 1000 } else { n } })
+        },
+    }
+}
+
+export fn includes(ordered: List<i64>, cursor: i64) -> bool {
+    match list_get(ordered, 0) { Option::None => false, Option::Some(first) => first <= cursor }
+}
+
+// Triggers issue a distinct sequence number per row, including a separate
+// number for personal state. Count both BEFORE grouping a page by food.
+export fn boundary(take: i64, high: i64, makers: List<i64>, foods: List<i64>, states: List<i64>, entries: List<i64>) -> Boundary {
+    let changes = list_concat(list_concat(makers, foods), list_concat(states, entries));
+    if list_len(changes) > take {
+        Boundary { cursor: option_or(list_get(list_sort_i64(changes), take - 1), high), has_more: true }
+    } else {
+        // Advance over gaps and invisible changes, even for an empty page.
+        Boundary { cursor: high, has_more: false }
+    }
+}

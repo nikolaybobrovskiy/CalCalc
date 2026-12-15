@@ -1,8 +1,10 @@
 {
-  "language": "AK0/0.21",
+  "language": "AK0/0.3",
+  "core_language": "AK0/0.21",
   "abi": 2,
-  "source_commit": "11da2d41caed5d0db90232aeca09ebc506d37e45",
+  "source_commit": "b90d7d4",
   "decimal96_sha256": "67da1e44e105e4e98b3c35eca697cef2a18f2ee1288421b4df10a8be10caf14a",
+  "spec_service_sha256": "70b179de4cac047a24399bc7a6362824461f239ec1c953a2f2a48c780b23496c",
   "modules": [
     "ak0.py",
     "ak_abi.py",
@@ -37,6 +39,13 @@
     "ak_syntax.py",
     "ak_types.py",
     "ak_updates.py",
-    "ak_wasm_v2.py"
+    "ak_wasm_v2.py",
+    "ak03/__init__.py",
+    "ak03/ast.py",
+    "ak03/checker.py",
+    "ak03/emit_rust.py",
+    "ak03/inspect_propose.py",
+    "ak03/parser.py",
+    "ak03/sql_check.py"
   ]
 }

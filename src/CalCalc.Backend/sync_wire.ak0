@@ -1,0 +1,45 @@
+profile data;
+
+// Leaf payloads shared by the batch reader and the operation validators.
+@json(camel_case, stj_strict)
+struct FavoriteState { food_uid: Option<Uuid>, is_favorite: Option<bool> }
+
+@json(camel_case, stj_strict)
+struct ManufacturerState { uid: Option<Uuid>, name: Option<string>, @json(default_false) is_archived: bool }
+
+@json(camel_case, stj_strict, quoted_numbers)
+struct PortionState { uid: Option<Uuid>, name: Option<string>, grams: Option<decimal96> }
+
+@json(camel_case, stj_strict)
+struct PortionSync { uid: Uuid, name: string, grams: decimal96 }
+
+export fn missing(id: Option<Uuid>) -> bool {
+    match id { Option::None => true, Option::Some(uid) => uuid_is_empty(uid) }
+}
+
+export fn require_id(errors: Map<string, List<string>>, key: string, id: Option<Uuid>) -> Map<string, List<string>> {
+    if missing(id) { map_append_list(errors, key, "Required.") } else { errors }
+}
+
+export fn check_favorite(errors: Map<string, List<string>>, state: FavoriteState) -> Map<string, List<string>> {
+    let e = require_id(errors, "favorite.foodUid", state.food_uid);
+    if option_is_some(state.is_favorite) { e } else { map_append_list(e, "favorite.isFavorite", "Required.") }
+}
+
+export fn portion_key(index: i64) -> string {
+    str_concat("food.portions[", str_concat(i64_to_string(index), "].uid"))
+}
+
+// Retain the first position of a UID. The duplicate error precedes any
+// foreign-owner error on that same field, independent of validation order.
+export fn portion_positions(items: List<Option<PortionState>>) -> Map<Uuid, i64> {
+    for i in list_indices(items) fold seen = map_empty() {
+        match option_or(list_get(items, i), Option::None) {
+            Option::None => seen,
+            Option::Some(p) => match p.uid {
+                Option::None => seen,
+                Option::Some(uid) => if uuid_is_empty(uid) || map_contains(seen, uid) { seen } else { map_set(seen, uid, i) },
+            },
+        }
+    }
+}

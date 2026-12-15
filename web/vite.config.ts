@@ -47,7 +47,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../src/CalCalc.Server/wwwroot',
+    outDir: '../dist/wwwroot',
     emptyOutDir: true,
   },
   server: {

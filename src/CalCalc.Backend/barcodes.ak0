@@ -1,0 +1,59 @@
+profile data;
+
+// Storage takes the first valid reading. Search considers both readings of
+// ambiguous eight-digit input, in food-id order rather than reading order.
+struct Readings { code: Option<string>, other: Option<string>, error: Option<string> }
+struct Check { weight: i64, sum: i64 }
+
+fn gs1(text: string) -> bool {
+    match str_ascii_digits(text) {
+        Option::None => false,
+        Option::Some(digits) => {
+            // Include the check digit itself at weight 1.
+            let start = if list_len(digits) % 2 == 0 { 3 } else { 1 };
+            let result = for d in digits fold acc = Check { weight: start, sum: 0 } {
+                Check { weight: 4 - acc.weight, sum: acc.sum + d * acc.weight }
+            };
+            result.sum % 10 == 0
+        },
+    }
+}
+
+fn expand_upce(s: string) -> Option<string> {
+    let system = str_slice(s, 0, 1);
+    if system != "0" && system != "1" { Option::None } else {
+        let last = str_slice(s, 6, 1);
+        let body = if last == "0" || last == "1" || last == "2" {
+            str_concat(str_concat(str_slice(s, 1, 2), last), str_concat("0000", str_slice(s, 3, 3)))
+        } else if last == "3" {
+            str_concat(str_slice(s, 1, 3), str_concat("00000", str_slice(s, 4, 2)))
+        } else if last == "4" {
+            str_concat(str_slice(s, 1, 4), str_concat("00000", str_slice(s, 5, 1)))
+        } else {
+            str_concat(str_slice(s, 1, 5), str_concat("0000", last))
+        };
+        let code = str_concat(str_concat("0", system), str_concat(body, str_slice_from(s, 7)));
+        if gs1(code) { Option::Some(code) } else { Option::None }
+    }
+}
+
+export fn read(text: string) -> Readings {
+    let s = str_trim(str_replace(str_replace(text, " ", ""), "-", ""));
+    let n = str_utf16_len(s);
+    if str_trim(text) == "" {
+        Readings { code: Option::None, other: Option::None, error: Option::None }
+    } else if (n != 8 && n != 12 && n != 13) || !option_is_some(str_ascii_digits(s)) {
+        Readings { code: Option::None, other: Option::None, error: Option::Some("Barcode must be 8, 12 or 13 digits") }
+    } else {
+        let expanded: Option<string> = if n == 8 { expand_upce(s) } else { Option::None };
+        if gs1(s) {
+            let stored = if n == 12 { str_concat("0", s) } else { s };
+            Readings { code: Option::Some(stored), other: expanded, error: Option::None }
+        } else if option_is_some(expanded) {
+            Readings { code: expanded, other: Option::None, error: Option::None }
+        } else {
+            Readings { code: Option::None, other: Option::None,
+                error: Option::Some("Barcode check digit doesn't match: check the digits") }
+        }
+    }
+}

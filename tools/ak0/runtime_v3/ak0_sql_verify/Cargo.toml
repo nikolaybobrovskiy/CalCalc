@@ -1,0 +1,10 @@
+[package]
+name = "ak0_sql_verify"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ak0_runtime = { path = "../ak0_runtime" }
+rusqlite = { version = "0.35", features = ["bundled", "column_decltype"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

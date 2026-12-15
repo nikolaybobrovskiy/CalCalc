@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "ak0_compat",
+    "ak0_runtime",
+    "ak0_sql_verify",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.3.0"

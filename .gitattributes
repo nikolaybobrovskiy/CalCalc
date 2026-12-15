@@ -1,0 +1,2 @@
+# Preserve exact DDL line endings so SQLite sqlite_master SQL reproduces the canonical schema_fingerprint.
+src/CalCalc.Backend/schema.sql -text

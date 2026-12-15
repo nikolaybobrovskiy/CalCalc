@@ -14,6 +14,10 @@ from ak_check import LANGUAGE, Program
 from ak_export import export_library, generate_v2
 from ak_native import build_program
 from ak_syntax import Diagnostic, Parser
+from ak03.ast import LANGUAGE_V3
+from ak03.checker import check_source as check_source_v3
+from ak03.inspect_propose import inspect_v3, manifest_v3, propose_body_v3, propose_decls_v3
+from ak03.parser import is_v3_source
 
 # Signature strings already include the declared contracts. Keep the same
 # representation as full inspection without pulling in proof and build plans.
@@ -181,8 +185,28 @@ def main():
             command.add_argument(
                 "--edit", action="store_true", help="Only the body, interfaces and edit constraints"
             )
+        if action in ("check", "inspect", "propose", "propose-decls", "build"):
+            command.add_argument(
+                "--import-dir",
+                action="append",
+                type=Path,
+                default=[],
+                help="Additional directory to search for imported AK0 modules",
+            )
+            command.add_argument(
+                "--schema-ddl",
+                type=Path,
+                help="Trusted SQLite DDL .sql file for mandatory build/optional check verification",
+            )
+            command.add_argument(
+                "--verify-db",
+                type=Path,
+                help="Read-only reference SQLite .db file for schema and trigger verification",
+            )
         if action == "propose":
             command.add_argument("--revision", required=True)
+            command.add_argument("--dependency-fingerprint")
+            command.add_argument("--allow-cap-change", action="store_true")
             body = command.add_mutually_exclusive_group(required=True)
             body.add_argument("--body", help="New body without outer braces")
             body.add_argument(
@@ -190,6 +214,7 @@ def main():
             )
         if action == "propose-decls":
             command.add_argument("--revision")
+            command.add_argument("--dependency-fingerprint")
             decls = command.add_mutually_exclusive_group()
             decls.add_argument("--decls", help="Top-level declarations to insert or replace")
             decls.add_argument(
@@ -197,7 +222,15 @@ def main():
             )
             command.add_argument("--remove", action="append", default=[])
             command.add_argument("--allow-abi-change", action="store_true")
+            command.add_argument("--allow-cap-change", action="store_true")
+            command.add_argument("--allow-schema-change", action="store_true")
         if action == "build":
+            command.add_argument(
+                "--target",
+                choices=("native", "rust-service"),
+                default="native",
+                help="Build target: native binary (AK0/0.20) or standalone Rust service crate (AK0/0.3)",
+            )
             command.add_argument(
                 "--stream",
                 choices=("auto", "off", "require", "batch"),
@@ -272,8 +305,102 @@ def main():
     return 0 if answer["ok"] else 1
 
 
+def _default_v3_verifier_bin():
+    root = Path(__file__).resolve().parent
+    exe = "ak0_sql_verify.exe" if os.name == "nt" else "ak0_sql_verify"
+    for profile in ("release", "debug"):
+        cand = root / "runtime_v3" / "target" / profile / exe
+        if cand.exists():
+            return cand
+    return None
+
+
+def compile_v3_request(args, source):
+    if args.action == "export":
+        raise Diagnostic("UNSUPPORTED_V3", "Use 'build --target rust-service' for AK0/0.3 service modules", language=LANGUAGE_V3)
+    if args.action == "test":
+        raise Diagnostic("UNSUPPORTED_V3", "Action 'test' is not supported for AK0/0.3 (use 'check' or 'build --target rust-service')", language=LANGUAGE_V3)
+
+    search_paths = [args.source.resolve().parent, *getattr(args, "import_dir", [])]
+    ddl_path = getattr(args, "schema_ddl", None)
+    ddl_sql = ddl_path.read_bytes().decode("utf-8-sig") if ddl_path else None
+    db_path = getattr(args, "verify_db", None)
+    verifier_bin = _default_v3_verifier_bin()
+
+    require_dqs_zero = False
+    if args.action == "build":
+        if args.target != "rust-service":
+            raise Diagnostic(
+                "UNSUPPORTED_V3",
+                "AK0/0.3 build requires --target rust-service",
+                language=LANGUAGE_V3,
+            )
+        require_dqs_zero = True
+
+    prog = check_source_v3(
+        source,
+        search_paths=search_paths,
+        ddl_sql=ddl_sql,
+        db_path=db_path,
+        verifier_bin=verifier_bin,
+        require_dqs_zero=require_dqs_zero,
+    )
+    if args.action == "build" and args.target == "rust-service" and prog.schemas and ddl_sql is None and db_path is None:
+        raise Diagnostic(
+            "SCHEMA_VERIFICATION_REQUIRED",
+            "build --target rust-service with a schema requires --schema-ddl or --verify-db for mandatory SQLite verification",
+            language=LANGUAGE_V3,
+        )
+    if args.action == "check":
+        return {"ok": True, **manifest_v3(prog)}
+    if args.action == "inspect":
+        return inspect_v3(prog, args.symbol, edit=args.edit)
+    if args.action == "propose":
+        return propose_body_v3(
+            args.source,
+            prog,
+            args.symbol,
+            args.revision,
+            args.body,
+            args.output,
+            dependency_fingerprint=args.dependency_fingerprint,
+            allow_cap_change=args.allow_cap_change,
+            search_paths=search_paths,
+            ddl_sql=ddl_sql,
+            ddl_path=ddl_path,
+            db_path=db_path,
+            verifier_bin=verifier_bin,
+        )
+    if args.action == "propose-decls":
+        decls_text = read_body(args.from_file) if args.from_file is not None else args.decls
+        return propose_decls_v3(
+            args.source,
+            prog,
+            revision=args.revision,
+            dependency_fingerprint=args.dependency_fingerprint,
+            decls_text=decls_text,
+            remove_names=args.remove,
+            allow_abi_change=args.allow_abi_change,
+            allow_cap_change=args.allow_cap_change,
+            allow_schema_change=args.allow_schema_change,
+            output_path=args.output,
+            search_paths=search_paths,
+            ddl_sql=ddl_sql,
+            ddl_path=ddl_path,
+            db_path=db_path,
+            verifier_bin=verifier_bin,
+        )
+    if args.action == "build":
+        from ak03.emit_rust import emit_rust_service
+
+        return emit_rust_service(prog, args.output, name=args.source.stem)
+    raise Diagnostic("UNSUPPORTED_V3", f"Action '{args.action}' is not supported for AK0/0.3", language=LANGUAGE_V3)
+
+
 def compile_request(args):
-    source = args.source.read_bytes().decode("utf-8")
+    source = args.source.read_bytes().decode("utf-8-sig")
+    if is_v3_source(source):
+        return compile_v3_request(args, source)
     if args.action == "export":
         return export_library(
             source,

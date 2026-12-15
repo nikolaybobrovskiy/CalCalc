@@ -1,0 +1,45 @@
+{
+  "trust_loopback_proto": true,
+  "json_body_prefixes": ["/api/auth/login", "/api/admin/users"],
+  "version": {
+    "prefix": "/api", "except": ["/api/health"], "header": "X-CalCalc-Api", "current": 7,
+    "mismatch_status": 409, "mismatch_body": {"reload": true}
+  },
+  "security": {
+    "prefix": "/api", "unsafe_header": "X-CalCalc-Request", "unsafe_value": "1", "check_referer": false,
+    "principal": {
+      "except_exact": ["/api/health"], "except_prefix": ["/api/auth"], "header": "X-CalCalc-User",
+      "mismatch": {"type": "https://tools.ietf.org/html/rfc9110#section-15.5.10", "title": "The signed-in user changed.", "category": "user_changed"}
+    }
+  },
+  "problems": {
+    "400": {"type": "https://tools.ietf.org/html/rfc9110#section-15.5.1", "title": "Bad Request", "category": "bad_request"},
+    "401": {"type": "https://tools.ietf.org/html/rfc9110#section-15.5.2", "title": "Unauthorized", "category": "bad_request"},
+    "403": {"type": "https://tools.ietf.org/html/rfc9110#section-15.5.4", "title": "Forbidden", "category": "bad_request"},
+    "404": {"type": "https://tools.ietf.org/html/rfc9110#section-15.5.5", "title": "Not Found", "category": "not_found"},
+    "405": {"type": "https://tools.ietf.org/html/rfc9110#section-15.5.6", "title": "Method Not Allowed", "category": "method_not_allowed"},
+    "415": {"type": "https://tools.ietf.org/html/rfc9110#section-15.5.16", "title": "Unsupported Media Type", "category": "bad_request"},
+    "429": {"title": "Too Many Requests", "category": "bad_request"},
+    "500": {"type": "https://tools.ietf.org/html/rfc9110#section-15.6.1", "title": "An error occurred while processing your request.", "category": "server_error"}
+  },
+  "upstreams": {
+    "openFoodFacts": {
+      "enabled": true, "base_url": "https://world.openfoodfacts.org", "timeout_ms": 8000,
+      "headers": {"User-Agent": "CalCalc/1.0.0 (personal food log)", "Accept": "application/json"},
+      "rate_limit": {"calls": 10, "window_seconds": 60}
+    },
+    "hermes": {
+      "enabled": true, "base_url": "http://127.0.0.1:8642", "timeout_ms": 60000, "max_timeout_ms": 120000,
+      "bearer_env": "AK0_HERMES_KEY", "concurrency_gate": 1, "gated_methods": ["POST"]
+    }
+  },
+  "integers": {"maxImageBytes": 2000000, "entryTextTimeoutMs": 120000},
+  "strings": {"provider": "openai-codex", "model": "gpt-6.1-terra", "reasoningEffort": "medium"},
+  "bearer_token": {"prefix": "/mcp", "principal": "4ca1ca1c-0000-4000-8000-000000000001", "token_env": "AK0_MCP_TOKEN"},
+  "cookie": {"name": "CalCalc.Auth", "lifetime_seconds": 2592000, "sliding": true, "secure_only": true},
+  "password_iterations": 210000,
+  "limits": {"window_seconds": 300, "max_buckets": 4096, "subject": 5, "address": 20, "global": 200, "sliding": false},
+  "static_spa": {"root": "wwwroot", "exclude": ["/api", "/mcp"]},
+  "backup": {"folder": "I:\\progs\\CalCalc\\backups", "prefix": "calcalc", "interval_seconds": 86400, "keep": 30},
+  "logging": {"folder": "I:\\progs\\CalCalc\\data\\logs", "prefix": "calcalc", "keep_days": 7}
+}

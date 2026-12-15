@@ -1,0 +1,85 @@
+profile data;
+import calcalc_core;
+
+@json(camel_case, stj_strict)
+struct Proposal {
+    name: Option<string>, manufacturer: Option<string>, basis: string,
+    kcal: Option<decimal96>, protein: Option<decimal96>, fat: Option<decimal96>, carbs: Option<decimal96>,
+}
+@json(camel_case, stj_strict)
+struct Lookup { barcode: string, proposal: Proposal, missing: List<string>, kcal_from_kj: bool, unit: string }
+
+export fn path(code: string) -> string {
+    str_concat(str_concat("/api/v2/product/", code),
+        "?fields=code,product_name,product_name_ru,product_name_en,generic_name,brands,nutriments,quantity,product_quantity_unit")
+}
+
+fn text(obj: JsonValue, key: string) -> string {
+    str_collapse_whitespace(option_or(json_as_string(json_field(obj, key)), ""))
+}
+
+fn cut(s: string) -> Option<string> {
+    let value = str_trim(str_take_utf16(s, 200));
+    if value == "" { Option::None } else { Option::Some(value) }
+}
+
+fn unit_kind(s: string) -> string {
+    if s == "g" || s == "kg" { "grams" } else if s == "ml" || s == "cl" || s == "l" { "volume" } else { "unknown" }
+}
+
+fn has_value(v: JsonValue) -> bool { json_is_number(v) || option_is_some(json_as_string(v)) }
+
+fn nutrient(v: JsonValue, maximum: decimal96, kj: bool) -> Option<decimal96> {
+    let value = if json_is_number(v) { json_encode(v) } else { option_or(json_as_string(v), "") };
+    match decimal_parse(value) {
+        Option::None => Option::None,
+        Option::Some(raw) => {
+            let mapped = calcalc_core.map_off_nutrient(raw, maximum, kj);
+            if mapped.has_value { Option::Some(mapped.value) } else { Option::None }
+        },
+    }
+}
+
+fn missing(fields: List<string>, present: bool, key: string) -> List<string> {
+    if present { fields } else { list_push(fields, key) }
+}
+
+fn map_product(code: string, p: JsonValue) -> Lookup {
+    let keys = ["product_name", "product_name_ru", "product_name_en", "generic_name"];
+    let name: Option<string> = for key in keys fold first = Option::None {
+        if option_is_some(first) { first } else { cut(text(p, key)) }
+    };
+    let brands = text(p, "brands");
+    let maker = cut(str_slice(brands, 0, option_or(str_index_of_ci(brands, ","), str_len(brands))));
+    let unit = unit_kind(str_to_lower(text(p, "product_quantity_unit")));
+    let n = if unit == "grams" { json_field(p, "nutriments") } else { json_null() };
+    let cal = json_field(n, "energy-kcal_100g");
+    let energy = json_field(n, "energy-kj_100g");
+    // A present but invalid kcal field suppresses the fallback, even if kJ is valid.
+    let kj = !has_value(cal);
+    let source = if !kj { cal } else if has_value(energy) { energy } else { json_field(n, "energy_100g") };
+    let data = Proposal { name: name, manufacturer: maker, basis: "Per100g", kcal: nutrient(source, 950m, kj),
+        protein: nutrient(json_field(n, "proteins_100g"), 100m, false), fat: nutrient(json_field(n, "fat_100g"), 100m, false),
+        carbs: nutrient(json_field(n, "carbohydrates_100g"), 100m, false) };
+    let a = missing([], option_is_some(name), "name");
+    let b = missing(a, option_is_some(maker), "manufacturer");
+    let c = missing(b, option_is_some(data.kcal), "kcal");
+    let d = missing(c, option_is_some(data.protein), "protein");
+    let e = missing(d, option_is_some(data.fat), "fat");
+    Lookup { barcode: code, proposal: data, missing: missing(e, option_is_some(data.carbs), "carbs"),
+        kcal_from_kj: kj && option_is_some(data.kcal), unit: unit }
+}
+
+export fn lookup(code: string, status: i64, body: string) -> Result<Lookup, string> {
+    if status == 404 { Result::Err("not_found") } else if status == 429 { Result::Err("rate_limited") }
+    else if status < 200 || status >= 300 { Result::Err("upstream_error") } else {
+        let parsed: Result<JsonValue, JsonError> = json_parse(body);
+        let root = match parsed { Result::Ok(v) => v, Result::Err(_) => json_null() };
+        let product = json_field(root, "product");
+        let state: Result<i64, JsonError> = json_decode(json_field(root, "status"));
+        let absent = match state { Result::Ok(n) => n == 0, Result::Err(_) => false };
+        if !json_is_object(root) { Result::Err("invalid_response") }
+        else if absent || !json_is_object(product) { Result::Err("not_found") }
+        else { Result::Ok(map_product(code, product)) }
+    }
+}

@@ -1,0 +1,141 @@
+profile data;
+
+// Request DTOs are web JSON (case insensitive). Model documents below are not.
+@json(stj_strict) struct Estimate { name: Option<string>, manufacturer: Option<string>, composition: Option<string> }
+@json(stj_strict) struct Voice { text: Option<string>, date: Option<Date> }
+struct Spoken { text: string, date: Date }
+
+fn optional(s: Option<string>) -> Option<string> {
+    let v = str_trim(option_or(s, ""));
+    if v == "" { Option::None } else { Option::Some(v) }
+}
+
+export fn estimate(body: string) -> Result<string, string> {
+    let parsed: Result<Estimate, JsonError> = json_parse(body);
+    let empty = "Enter the food name.";
+    match parsed {
+        Result::Err(_) => Result::Err(empty),
+        Result::Ok(obj) => {
+            let name = str_trim(option_or(obj.name, ""));
+            let maker = optional(obj.manufacturer);
+            let composition = optional(obj.composition);
+            if name == "" { Result::Err(empty) }
+            else if str_utf16_len(name) > 200 { Result::Err("The name is longer than 200 characters.") }
+            else if str_utf16_len(option_or(maker, "")) > 200 { Result::Err("The manufacturer is longer than 200 characters.") }
+            else if str_utf16_len(option_or(composition, "")) > 2000 { Result::Err("The composition is longer than 2000 characters.") }
+            else { Result::Ok(json_encode(Estimate { name: Option::Some(name), manufacturer: maker, composition: composition })) }
+        },
+    }
+}
+
+export fn voice(body: string, today: Date) -> Result<Spoken, string> {
+    let parsed: Result<Voice, JsonError> = json_parse(body);
+    let empty = "Say or type what you ate.";
+    match parsed {
+        Result::Err(_) => Result::Err(empty),
+        Result::Ok(obj) => {
+            let text = str_trim(option_or(obj.text, ""));
+            if text == "" { Result::Err(empty) }
+            else if str_utf16_len(text) > 1000 { Result::Err("The text is longer than 1000 characters.") }
+            else { Result::Ok(Spoken { text: text, date: option_or(obj.date, today) }) }
+        },
+    }
+}
+
+export fn media(bytes: Bytes) -> string {
+    if bytes_match_hex(bytes, 0, "ffd8ff") { "image/jpeg" }
+    else if bytes_match_hex(bytes, 0, "89504e470d0a1a0a") { "image/png" }
+    else if bytes_match_hex(bytes, 0, "52494646") && bytes_match_hex(bytes, 8, "57454250") { "image/webp" }
+    else { "" }
+}
+
+fn parse(text: string) -> JsonValue {
+    let value: Result<JsonValue, JsonError> = json_parse(text);
+    match value { Result::Ok(v) => v, Result::Err(_) => json_null() }
+}
+fn array(v: JsonValue) -> List<JsonValue> {
+    let result: Result<List<JsonValue>, JsonError> = json_decode(v);
+    match result { Result::Ok(items) => items, Result::Err(_) => [] }
+}
+fn text(v: JsonValue, key: string) -> string { option_or(json_as_string(json_field(v, key)), "") }
+
+// A streaming fragment or a non-stop finish is never a successful completion.
+export fn complete(status: i64, body: string) -> Result<string, string> {
+    if status < 200 || status >= 300 { Result::Err("upstream_error") } else {
+        let root = parse(body);
+        let flags = json_field(root, "hermes");
+        let choice = option_or(list_get(array(json_field(root, "choices")), 0), json_null());
+        let answer = str_trim(text(json_field(choice, "message"), "content"));
+        if status != 200 || answer == "" || text(choice, "finish_reason") != "stop"
+            || json_encode(json_field(flags, "failed")) == "true" || json_encode(json_field(flags, "partial")) == "true"
+            || json_encode(json_field(flags, "completed")) == "false" { Result::Err("invalid_response") }
+        else { Result::Ok(answer) }
+    }
+}
+
+fn unfence(s: string) -> string {
+    if !str_starts_with(s, "```") || !str_ends_with(s, "```") { s } else {
+        let n = option_or(str_index_of_ci(s, "\n"), 0);
+        let line = str_slice(s, 0, n);
+        let first = if str_ends_with(line, "\r") { str_slice(line, 0, n - 1) } else { line };
+        let marker = if str_starts_with(first, "```json") { "```json" } else { "```" };
+        let tail = str_replace(str_replace(str_slice_from(first, str_len(marker)), " ", ""), "\t", "");
+        if n == 0 || tail != "" { "" } else { str_trim(str_slice(s, n + 1, str_len(s) - n - 4)) }
+    }
+}
+
+export fn document(answer: string) -> JsonValue {
+    let v = parse(unfence(str_trim(answer)));
+    if json_is_object(v) && json_unique_keys(v) { v } else { json_null() }
+}
+
+fn optional_string(v: JsonValue) -> bool { json_is_null(v) || option_is_some(json_as_string(v)) }
+fn number(v: JsonValue) -> Option<decimal96> {
+    let parsed: Result<decimal96, JsonError> = json_decode(v);
+    match parsed { Result::Ok(x) => Option::Some(x), Result::Err(_) => Option::None }
+}
+
+@json(camel_case, stj_strict)
+struct Proposal {
+    kind: string, name: string, basis: string, kcal: Option<decimal96>, protein: Option<decimal96>,
+    fat: Option<decimal96>, carbs: Option<decimal96>, portion_grams: Option<decimal96>,
+    manufacturer: Option<string>, composition: Option<string>, reason: Option<string>,
+}
+export fn unreadable(v: JsonValue) -> bool { text(v, "kind") == "unreadable" }
+export fn reason(v: JsonValue) -> JsonValue { parse(json_encode(optional(json_as_string(json_field(v, "reason"))))) }
+
+// Required nutrients and range/scale constraints are checked by the service's
+// own FoodInput validator. Unknown keys are ignored, including case variants.
+export fn label(v: JsonValue) -> Option<Proposal> {
+    let name = str_trim(text(v, "name"));
+    let basis = text(v, "basis");
+    let weight = json_field(v, "portionGrams");
+    let maker = json_field(v, "manufacturer");
+    let composition = json_field(v, "composition");
+    if text(v, "kind") != "label" || name == "" || str_utf16_len(name) > 200
+        || (basis != "Per100g" && basis != "PerPortion") || !optional_string(maker) || !optional_string(composition)
+        || str_utf16_len(str_trim(text(v, "manufacturer"))) > 200
+        || (!json_is_null(weight) && !option_is_some(number(weight))) { Option::None }
+    else { Option::Some(Proposal { kind: "label", name: name, basis: basis,
+        kcal: number(json_field(v, "kcal")), protein: number(json_field(v, "protein")),
+        fat: number(json_field(v, "fat")), carbs: number(json_field(v, "carbs")), portion_grams: number(weight),
+        manufacturer: optional(json_as_string(maker)), composition: optional(json_as_string(composition)), reason: Option::None }) }
+}
+
+struct Item { spoken_name: string, uid: Option<Uuid>, amount: Option<decimal96>, unit: i64 }
+fn item(v: JsonValue) -> Result<Item, string> {
+    let name = str_trim(text(v, "spokenName"));
+    let uid = uuid_parse_d(str_trim(text(v, "foodUid")));
+    let bad_id = match uid { Option::None => !json_is_null(json_field(v, "foodUid")), Option::Some(id) => uuid_is_empty(id) };
+    let amount = number(json_field(v, "amount"));
+    let bad_amount = match amount { Option::None => !json_is_null(json_field(v, "amount")), Option::Some(x) => x <= 0m };
+    let unit = match text(v, "unit") { "g" => 1, "ml" => 2, "portion" => 3, _ => 0 };
+    if name == "" || str_utf16_len(name) > 200 || bad_id || bad_amount
+        || (unit == 0 && (option_is_some(amount) || !json_is_null(json_field(v, "unit")))) { Result::Err("invalid_response") }
+    else { Result::Ok(Item { spoken_name: name, uid: uid, amount: amount, unit: if option_is_some(amount) { unit } else { 0 } }) }
+}
+export fn items(root: JsonValue) -> Result<List<Item>, string> {
+    let data = array(json_field(root, "items"));
+    if list_len(data) < 1 || list_len(data) > 20 { Result::Err("invalid_response") }
+    else { Result::Ok(for v in data { item(v)? }) }
+}

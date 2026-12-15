@@ -2,8 +2,11 @@
 
 CalCalc is a multi-user calorie and macro log with private diaries and a shared
 food/manufacturer/portion catalogue. Administrators create accounts; there is no
-public registration. One ASP.NET Core process
-(`src/CalCalc.Server`) serves a Vue 3 PWA and a JSON API over a SQLite file.
+public registration. One native executable compiled from **AK0/0.3**
+(`src/CalCalc.Backend/calcalc_backend.ak0`) serves a Vue 3 PWA and a JSON API over
+a SQLite file. Shared domain rules (`src/CalCalc.Core/calcalc_core.ak0`) compile both
+into the native server and into `#![no_std]` WebAssembly for offline client calculations.
+
 AI photo recognition, estimates by name and voice entry are available to all enabled
 users through one shared Hermes account. CalCalc logins and stored diaries stay separate,
 but the upstream agent's tools are shared, not isolated per user. See the AI trust boundary in
@@ -18,66 +21,83 @@ recognition follow the selected language. Food names and other user content are 
 
 ## Prerequisites
 
-- .NET 10 SDK (pinned in `global.json`)
-- Node.js 26 (LTS) with npm, for the front end in `web/`
+- **Python 3.12+** (for the vendored AK0/0.3 compiler in `tools/ak0/`)
+- **Rust toolchain (`cargo` / `rustc`)** with `wasm32-unknown-unknown` target (for the native backend and WASM core)
+- **Node.js 26 (LTS)** with `npm` (for the front end in `web/`)
 
-Restore the local tools once (`dotnet-ef` for migrations):
+No .NET SDK or runtime is required.
 
+## Repository layout
+
+- `src/CalCalc.Core/calcalc_core.ak0` — canonical domain kernel (nutrition, macros, weekly goals), shared by both client WASM and backend
+- `src/CalCalc.Backend/` — AK0/0.3 service (`calcalc_backend.ak0` + helper modules), canonical `schema.sql`, `host.json` (dev) and `host.prod.json` (prod template)
+- `tools/ak0/` — vendored AK0/0.3 compiler, `runtime_v3` Rust runtime (with native Windows Service SCM & rotating file logging), `build_core.py`, `build_backend.py`, and `init_db.py`
+- `web/` — Vue 3 + TypeScript + Vite PWA consuming the compiled WASM core
+- `deploy/` — Windows Service install/update scripts and production host profile template
+- `tests/` — AK0 core & backend end-to-end/security/sync/MCP test suites
+
+## Build
+
+Build both the native standalone backend (`dist/calcalc_backend.exe`) and the Vue 3 / WASM front end (`dist/wwwroot`):
+
+```powershell
+python -B tools/ak0/build_backend.py --with-web
 ```
-dotnet tool restore
-```
+
+`build_backend.py` verifies every SQL query and table against `src/CalCalc.Backend/schema.sql` under exact runtime SQLite (`DQS=0`), checks the canonical `schema_fingerprint`, and compiles `--release --offline --locked --no-default-features`.
 
 ## Run for development
 
-Server, with the development settings (data in `data/` next to the built app):
+1. Initialize a fresh local SQLite database with an administrator account:
 
+```powershell
+$env:CALCALC_INIT_PASSWORD = '<12-128 char password>'
+python -B tools/ak0/init_db.py data/calcalc.db --username admin --password-env CALCALC_INIT_PASSWORD
+Remove-Item Env:CALCALC_INIT_PASSWORD
 ```
-dotnet run --project src/CalCalc.Server -e ASPNETCORE_ENVIRONMENT=Development
+
+2. Generate a local session signing key and start the backend on `http://127.0.0.1:5180`:
+
+```powershell
+$env:AK0_DB_PATH = (Resolve-Path data/calcalc.db).Path
+$env:AK0_HOST_CONFIG = (Resolve-Path src/CalCalc.Backend/host.json).Path
+$env:AK0_BIND = '127.0.0.1:5180'
+$env:AK0_SESSION_KEY_HEX = -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
+.\dist\calcalc_backend.exe --console
 ```
 
-It listens on `http://127.0.0.1:5180`; check it with
-`curl http://127.0.0.1:5180/api/health` (the basic health endpoint is public).
+Check health with `curl http://127.0.0.1:5180/api/health`.
 
-Before first sign-in, supply `Auth__BootstrapUsername` and `Auth__BootstrapPassword`
-(or development user secrets `Auth:BootstrapUsername` / `Auth:BootstrapPassword`).
-The password must be 12–128 characters; usernames are case-insensitive, at most 64
-characters. Startup initializes the fixed legacy owner once; there is no default
-password. **Remove both bootstrap settings after successful sign-in and restart.**
-Create other accounts in Admin. Existing server diary data belongs to the legacy
-owner. See [operations](docs/operations.md#users-and-first-administrator) before
-upgrading an existing database, exposing HTTPS through a proxy, or enabling MCP.
+3. Front end, with the Vite dev server proxying `/api` to `http://127.0.0.1:5180` (run `npm ci` once first):
 
-Front end, with the Vite dev server proxying `/api` to the server (run `npm ci` once first):
-
-```
+```powershell
 cd web
 npm run dev
 ```
 
 ## Tests
 
-```
-dotnet build CalCalc.slnx
-dotnet test CalCalc.slnx
-```
+```powershell
+# Rust runtime tests (ak0_compat + ak0_runtime, including Windows Service SCM & logging)
+cargo test --manifest-path tools/ak0/runtime_v3/Cargo.toml --offline --locked
 
-The backend integration suite uses real cookie authentication, scratch SQLite
-migrations/backups, and fake Hermes/Open Food Facts HTTP handlers; it never calls
-those live services. Set `TMPDIR` to an owned scratch directory when overriding the
-host's temporary-file location.
+# AK0 core + backend end-to-end, auth, CSRF/Origin, sync, Hermes/OFF stub & MCP suites
+python -B -m unittest discover -s tests -v
 
-Front end, in `web/`: `npm ci`, `npm run build`, `npm test`, `npm run lint`.
-
-## Publish
-
-```
-dotnet publish src/CalCalc.Server -c Release -o <install folder>
+# Front end (builds WASM core automatically via pre-scripts)
+cd web
+npm test
+npm run lint
+npm run build
 ```
 
-Publishing first builds the front end into `wwwroot` (`npm ci` and `npm run build` in
-`web/`). To build the front end with a normal build, add `-p:BuildWeb=true`.
+## Staging & deployment
 
-## Operations
+Stage a release build without touching a running service:
 
-Installing as a Windows service, settings, logs and restoring backups are described in
-[docs/operations.md](docs/operations.md).
+```powershell
+.\UpdateProd.ps1 -StageOnly
+```
+
+Installing and updating the Windows service, configuring `host.prod.json`, secrets, logs,
+and restoring backups are described in [docs/operations.md](docs/operations.md).
