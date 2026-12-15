@@ -35,7 +35,8 @@ function Get-OrCreateSessionKey([string]$regPath) {
         }
     }
     $bytes = New-Object byte[] 32
-    [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
 }
 
@@ -62,8 +63,8 @@ if (-not (Test-Path $hostCfg)) {
     Copy-Item $example $hostCfg
 }
 
-$binPath = "`"$exe`" --service"
-sc.exe config $name binPath= $binPath start= auto | Out-Null
+$scBinPath = if ($PSVersionTable.PSVersion.Major -lt 7) { "\`"$exe\`" --service" } else { "`"$exe`" --service" }
+sc.exe config $name binPath= $scBinPath start= auto | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed with exit code $LASTEXITCODE" }
 
 $reg = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"

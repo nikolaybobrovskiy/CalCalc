@@ -42,15 +42,17 @@ function Get-OrCreateSessionKey([string]$regPath) {
         }
     }
     $bytes = New-Object byte[] 32
-    [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
 }
 
 $binPath = "`"$exe`" --service"
+$scBinPath = if ($PSVersionTable.PSVersion.Major -lt 7) { "\`"$exe\`" --service" } else { $binPath }
 if (Get-Service $name -ErrorAction SilentlyContinue) {
     Stop-Service $name -ErrorAction SilentlyContinue
     (Get-Service $name).WaitForStatus('Stopped', '00:00:30')
-    sc.exe config $name binPath= $binPath start= auto | Out-Null
+    sc.exe config $name binPath= $scBinPath start= auto | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed with exit code $LASTEXITCODE" }
 } else {
     New-Service -Name $name -DisplayName 'CalCalc' -BinaryPathName $binPath -StartupType Automatic | Out-Null
