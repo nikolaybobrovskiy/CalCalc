@@ -492,6 +492,7 @@ $RECYCLE.BIN/
 # CalCalc build output and personal data
 web/node_modules/
 web/dist/
+web/src/core/generated/
 src/CalCalc.Server/wwwroot/
 *.db
 *.db-shm

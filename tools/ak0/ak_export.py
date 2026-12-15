@@ -88,37 +88,65 @@ def generate_v2(generator, *args):
         ) from exc
 
 
-def export_library_v2(program, output, name):
+def export_library_v2(program, output, name, *, target="native"):
     abi = manifest_v2(program, name)
     program, abi = checked_abi_v2(program, abi)
+    if target not in ("native", "wasm", "both"):
+        raise Diagnostic("EXPORT_UNSUPPORTED", f"Unsupported export target: {target!r}")
     if output.exists() or output.is_symlink():
         raise Diagnostic("OUTPUT_EXISTS", "Choose a new export directory")
     try:
         from ak_csharp_v2 import bindings, project
         from ak_decimal_runtime import rust_source
         from ak_export_v2 import c_header, rust_bridge
-        from ak_native import build, kernels_v2
+        from ak_native import build, build_wasm, kernels_v2
+        from ak_wasm_v2 import ts_bindings, wasm_bridge
     except ImportError as exc:
         raise Diagnostic(
             "EXPORT_GENERATOR_UNAVAILABLE", f"ABI v2 generator unavailable: {exc}"
         ) from exc
-    code = "\n".join(
-        (
-            "#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]",
-            generate_v2(rust_source),
-            generate_v2(kernels_v2, program),
-            generate_v2(rust_bridge, abi),
-        )
-    )
+    decimal_src = generate_v2(rust_source)
+    kernel_src = generate_v2(kernels_v2, program)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         stage = Path(temp) / "bundle"
         stage.mkdir()
-        target = stage / abi["library"]
-        build(code, target, library=True)
-        abi["library_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
-        (stage / (name + ".h")).write_bytes(generate_v2(c_header, abi).encode("utf-8"))
-        (stage / (name + ".g.cs")).write_bytes(generate_v2(bindings, abi).encode("utf-8"))
-        (stage / (name + ".csproj")).write_bytes(generate_v2(project, abi).encode("utf-8"))
+        if target in ("native", "both"):
+            code = "\n".join(
+                (
+                    "#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]",
+                    decimal_src,
+                    kernel_src,
+                    generate_v2(rust_bridge, abi),
+                )
+            )
+            native_target = stage / abi["library"]
+            build(code, native_target, library=True)
+            abi["library_sha256"] = hashlib.sha256(native_target.read_bytes()).hexdigest()
+            (stage / (name + ".h")).write_bytes(generate_v2(c_header, abi).encode("utf-8"))
+            (stage / (name + ".g.cs")).write_bytes(generate_v2(bindings, abi).encode("utf-8"))
+            (stage / (name + ".csproj")).write_bytes(generate_v2(project, abi).encode("utf-8"))
+        if target in ("wasm", "both"):
+            wasm_name = f"ak0_{name}_{abi['revision'][:16]}.wasm"
+            wasm_code = "\n".join(
+                (
+                    "#![no_std]",
+                    "#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]",
+                    decimal_src,
+                    kernel_src,
+                    generate_v2(wasm_bridge, abi),
+                )
+            )
+            wasm_target = stage / wasm_name
+            build_wasm(wasm_code, wasm_target)
+            wasm_sha = hashlib.sha256(wasm_target.read_bytes()).hexdigest()
+            abi["wasm"] = wasm_name
+            abi["wasm_sha256"] = wasm_sha
+            (stage / (name + ".g.ts")).write_bytes(
+                generate_v2(
+                    lambda a: ts_bindings(a, wasm_filename=wasm_name, wasm_sha256=wasm_sha),
+                    abi,
+                ).encode("utf-8")
+            )
         (stage / "ak0.json").write_bytes((json.dumps(abi, indent=2) + "\n").encode("utf-8"))
         if output.exists() or output.is_symlink():
             raise Diagnostic("OUTPUT_EXISTS", "Choose a new export directory")
@@ -328,6 +356,7 @@ def export_library(
     cpu="portable",
     fusion="auto",
     admission="auto",
+    target="native",
 ):
     # The only public build input is source, never a caller-provided plan or IR.
     name = module_name(name, stem)
@@ -337,7 +366,9 @@ def export_library(
             raise Diagnostic(
                 "EXPORT_UNSUPPORTED", "ABI v2 does not support v1 export tuning options"
             )
-        return export_library_v2(original, output, name)
+        return export_library_v2(original, output, name, target=target)
+    if target != "native":
+        raise Diagnostic("EXPORT_UNSUPPORTED", "WASM export is supported for AK0/0.21 ABI v2 only")
     program, fusion_report = choose_fusion(original, fusion)
     abi = manifest_for(original, name, LANGUAGE, mode, cpu, fusion, admission)
     code, plan, widths = library_code(program, abi)

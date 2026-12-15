@@ -220,6 +220,12 @@ def main():
                 "--name", help="PascalCase module name; defaults to the source file stem"
             )
             command.add_argument(
+                "--target",
+                choices=("native", "wasm", "both"),
+                default="native",
+                help="Export target: native shared library, wasm32 module + TypeScript, or both",
+            )
+            command.add_argument(
                 "--admission",
                 choices=("auto", "separate", "require"),
                 default="auto",
@@ -278,6 +284,7 @@ def compile_request(args):
             cpu=args.cpu,
             fusion=args.fusion,
             admission=args.admission,
+            target=args.target,
         )
     program = Program(
         source,

@@ -910,3 +910,45 @@ def build(source, output, *, extra_flags=(), inspect_output=None, library=False)
             shutil.copyfileobj(src, dst)
         if os.name != "nt":
             output.chmod(output.stat().st_mode | 0o100)
+
+
+def build_wasm(source, output):
+    """Compile a #![no_std] AK0/0.21 crate directly to wasm32-unknown-unknown cdylib."""
+    if output.exists():
+        raise Diagnostic("OUTPUT_EXISTS", "Choose a new output path")
+    with tempfile.TemporaryDirectory() as work:
+        binary = Path(work) / "kernel.wasm"
+        proc = subprocess.run(
+            [
+                "rustc",
+                "--edition=2021",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--crate-type=cdylib",
+                "-C",
+                "opt-level=s",
+                "-C",
+                "lto=fat",
+                "-C",
+                "codegen-units=1",
+                "-C",
+                "panic=abort",
+                "--crate-name",
+                "ak0",
+                "-",
+                "-o",
+                str(binary),
+            ],
+            cwd=work,
+            input=source,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        if proc.returncode:
+            raise Diagnostic("BACKEND", proc.stderr.strip())
+        with binary.open("rb") as src, output.open("xb") as dst:
+            shutil.copyfileobj(src, dst)

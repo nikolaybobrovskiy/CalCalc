@@ -63,8 +63,8 @@ pub mod decimal96 {
         pub flags: u32,
     }
 
-    const _: () = assert!(std::mem::size_of::<Dec96>() == 16);
-    const _: () = assert!(std::mem::align_of::<Dec96>() == 4);
+    const _: () = assert!(core::mem::size_of::<Dec96>() == 16);
+    const _: () = assert!(core::mem::align_of::<Dec96>() == 4);
 
     impl Dec96 {
         pub const fn from_parts(lo: u32, mid: u32, hi: u32, flags: u32) -> Self {
@@ -308,7 +308,7 @@ pub mod decimal96 {
 
         let orig_eq_scale = a.scale == b.scale;
         if a.scale < b.scale {
-            std::mem::swap(&mut a, &mut b);
+            core::mem::swap(&mut a, &mut b);
         }
 
         if a.m == 0 && b.m == 0 {

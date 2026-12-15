@@ -1,8 +1,8 @@
 {
   "language": "AK0/0.21",
   "abi": 2,
-  "source_commit": "9e666eafb37d356b2bb84cc20bef04498aba3428",
-  "decimal96_sha256": "721d30eeee67bae95e3bf1ec883ccc35cef1628eac3d37ee881a591c85d0edcc",
+  "source_commit": "11da2d41caed5d0db90232aeca09ebc506d37e45",
+  "decimal96_sha256": "67da1e44e105e4e98b3c35eca697cef2a18f2ee1288421b4df10a8be10caf14a",
   "modules": [
     "ak0.py",
     "ak_abi.py",
@@ -36,6 +36,7 @@
     "ak_sum_cases.py",
     "ak_syntax.py",
     "ak_types.py",
-    "ak_updates.py"
+    "ak_updates.py",
+    "ak_wasm_v2.py"
   ]
 }

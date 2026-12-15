@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, request } from '@/api/client'
 import type { CalorieGoal, WeekdayKcal } from '@/api/types'
+import { Kernel } from '@/core'
 import { useToasts } from '@/composables/useToasts'
 import { formatAmount } from '@/lib/nutrition'
 import { t } from '@/locale'
@@ -86,14 +87,20 @@ const dayInvalid = reactive<Record<DayKey, boolean>>({
   sunday: false,
 })
 
-const weeklyTotal = computed(() => {
-  let sum = 0
-  for (const { key } of DAY_FIELDS) {
-    const val = days[key]
-    if (typeof val === 'number' && Number.isFinite(val)) sum += val
+function asPlanInput() {
+  const num = (v: number | '') => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  return {
+    mon: num(days.monday),
+    tue: num(days.tuesday),
+    wed: num(days.wednesday),
+    thu: num(days.thursday),
+    fri: num(days.friday),
+    sat: num(days.saturday),
+    sun: num(days.sunday),
   }
-  return Math.round(sum * 10) / 10
-})
+}
+
+const weeklyTotal = computed(() => Kernel.weeklyKcalTotal(asPlanInput()))
 
 function clearFieldErrors(): void {
   error.value = ''
@@ -137,7 +144,7 @@ function syncDayInvalid(key: DayKey, el: HTMLInputElement | null, ev: 'input' | 
 
 function fillEqually(): void {
   const raw = fillValue.value !== '' ? fillValue.value : days.monday
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 10000 || !Number.isInteger(Math.round(raw * 100) / 10)) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || !Kernel.validDayKcal(raw)) {
     daysError.value = 'Enter 0 to 10000 kcal, with at most one decimal place.'
     return
   }
@@ -170,7 +177,7 @@ async function load(): Promise<void> {
 async function save(): Promise<void> {
   if (busy.value) return
   clearFieldErrors()
-  if (weeklyTotal.value <= 0) {
+  if (!Kernel.validWeekdayPlan(asPlanInput())) {
     daysError.value = 'Weekly total must be greater than 0 kcal.'
     return
   }

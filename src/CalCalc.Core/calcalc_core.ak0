@@ -92,6 +92,24 @@ export fn for_entry(per100g_values: NutritionValues, grams: decimal96) -> Nutrit
     }
 }
 
+/// Scales stored entry totals proportionally when editing grams (client live preview).
+export fn scale_nutrition_totals(
+    stored: NutritionValues,
+    stored_grams: decimal96,
+    new_grams: decimal96
+) -> NutritionValues {
+    if stored_grams <= 0m {
+        stored
+    } else {
+        NutritionValues {
+            kcal: round((stored.kcal * new_grams) / stored_grams, 1, away_from_zero),
+            protein: round((stored.protein * new_grams) / stored_grams, 1, away_from_zero),
+            fat: round((stored.fat * new_grams) / stored_grams, 1, away_from_zero),
+            carbs: round((stored.carbs * new_grams) / stored_grams, 1, away_from_zero)
+        }
+    }
+}
+
 /// Totals for a fraction of a portion-only food (single rounding point).
 export fn for_portion_fraction(
     one_portion: NutritionValues,

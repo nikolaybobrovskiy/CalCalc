@@ -3,6 +3,7 @@
 // that the sync engine (sync.ts) pushes when the server can be reached. The function names and
 // shapes follow the older HTTP calls, so a screen only swaps the import.
 import { ApiError, deleteServerEntry, getServerDay, updateServerEntry, type ApiResponse } from '@/api/client'
+import { Kernel } from '@/core'
 import type {
   DayView,
   EntryCreate,
@@ -108,15 +109,22 @@ function notFound(message: string): ApiError {
   return new ApiError('server', message, 404)
 }
 
-/** Sums values with 1 decimal as whole tenths, so the totals carry no float noise. */
+/** Sums stored entry totals via the AK0 WASM core (exact decimal96 accumulation, zero float noise). */
 function sumTotals(entries: NutritionValues[]): NutritionValues {
-  const sum = (pick: (v: NutritionValues) => number): number =>
-    entries.reduce((total, e) => total + Math.round(pick(e) * 10), 0) / 10
-  return { kcal: sum((e) => e.kcal), protein: sum((e) => e.protein), fat: sum((e) => e.fat), carbs: sum((e) => e.carbs) }
+  let acc: NutritionValues = { kcal: 0, protein: 0, fat: 0, carbs: 0 }
+  for (const entry of entries) {
+    acc = Kernel.addNutritionTotals(acc, {
+      kcal: entry.kcal,
+      protein: entry.protein,
+      fat: entry.fat,
+      carbs: entry.carbs,
+    })
+  }
+  return Kernel.finalizeDayTotals(acc)
 }
 
 function isPortionOnly(food: Pick<LocalFood, 'basis' | 'standardPortionGrams'>): boolean {
-  return food.basis === 'PerPortion' && food.standardPortionGrams == null
+  return Kernel.isPortionOnly(food.basis === 'PerPortion', food.standardPortionGrams != null)
 }
 
 export function foodState(food: LocalFood): FoodState {

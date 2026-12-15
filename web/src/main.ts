@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import App from './App.vue'
+import { initCalCalcCore } from './core'
 import { installSessionEvents, session } from './session'
 import { router } from './router'
 import './styles/base.css'
@@ -14,6 +15,9 @@ import { initializeLocale } from './locale'
 
 initializeTheme()
 initializeLocale()
-createApp(App).use(router).mount('#app')
-installSessionEvents()
-void session.boot()
+
+void initCalCalcCore().then(() => {
+  createApp(App).use(router).mount('#app')
+  installSessionEvents()
+  void session.boot()
+})

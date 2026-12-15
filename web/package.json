@@ -7,9 +7,14 @@
     "node": "^26"
   },
   "scripts": {
+    "ak0": "python -B ../tools/ak0/build_core.py --wasm",
+    "predev": "npm run ak0",
     "dev": "vite",
+    "prebuild": "npm run ak0",
     "build": "vue-tsc --noEmit && vite build",
+    "pretest": "npm run ak0",
     "test": "vitest run",
+    "prelint": "npm run ak0",
     "lint": "eslint ."
   },
   "dependencies": {
