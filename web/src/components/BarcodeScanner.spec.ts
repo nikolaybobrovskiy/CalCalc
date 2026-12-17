@@ -100,7 +100,7 @@ describe('BarcodeScanner', () => {
       video: {
         facingMode: 'environment',
         focusMode: { ideal: 'continuous' },
-        focusDistance: { ideal: 0.15 },
+        focusDistance: { ideal: 0.075 },
         pointsOfInterest: [{ x: 0.5, y: 0.5 }],
       },
       audio: false,
@@ -119,7 +119,10 @@ describe('BarcodeScanner', () => {
     const wrapper = mount(BarcodeButton, { attachTo: document.body })
     await wrapper.find('[data-test="barcode-button"]').trigger('click')
     await flushPromises()
-    expect(applyConstraints).toHaveBeenCalledWith(expect.objectContaining({ zoom: { ideal: 1.5 } }))
+    expect(applyConstraints).toHaveBeenCalledWith(expect.objectContaining({
+      focusDistance: { ideal: 0.075 },
+      zoom: { ideal: 1.5 },
+    }))
     await vi.advanceTimersByTimeAsync(200)
     expect(reader.readFrame).toHaveBeenCalled()
     wrapper.unmount()

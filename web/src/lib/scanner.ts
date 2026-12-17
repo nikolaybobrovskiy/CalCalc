@@ -116,10 +116,10 @@ export function openCamera(): Promise<MediaStream> {
   if (!media?.getUserMedia) {
     return Promise.reject(new NoCameraApiError())
   }
-  // Prefer the middle of the aiming frame at 15 cm, without locking the lens at that distance.
+  // Request 7.5 cm at the center of the frame; autofocus may ignore the distance hint.
   const focus = {
     focusMode: { ideal: 'continuous' },
-    focusDistance: { ideal: 0.15 },
+    focusDistance: { ideal: 0.075 },
     pointsOfInterest: [{ x: 0.5, y: 0.5 }],
   }
   const video = { facingMode: 'environment', ...focus }
