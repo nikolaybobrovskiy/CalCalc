@@ -869,8 +869,8 @@ The endpoint:
     `await` (so the camera request stays part of the user's tap, which
     iPhone Safari is strict about), starts loading the reader at the same
     time, and opens `BarcodeScanner` with the stream: a full-screen view with
-    the live camera (`getUserMedia` with `facingMode: environment`, no
-    audio; `<video playsinline muted autoplay>`, which iPhone Safari needs to
+    the live camera (`getUserMedia` with no audio, preferring the rear camera
+    unless one was chosen; `<video playsinline muted autoplay>`, which iPhone Safari needs to
     play inline), a frame to aim with, and Cancel, "Use a photo" and "Type
     it instead". About every 200 ms the middle of the frame is drawn to a
     canvas and passed to the reader (formats EAN-13, EAN-8, UPC-A, UPC-E,
@@ -879,6 +879,14 @@ The endpoint:
     stops when the scan ends, on Cancel, when the page is hidden, and when the
     view is left. After 20 s without a read a hint shows: "Hold the barcode
     flat, in good light, 10–20 cm away"; scanning goes on.
+*   **Camera choice.** After permission, list the video inputs while the
+    stream is open. If several are available, stop the stream and show
+    “Choose camera” before decoding. With just one camera or no usable list,
+    scan on the original stream. Remember a successful choice on this browser
+    only (`calcalc.barcodeCameraId` in local storage). The next scan requests
+    that exact camera in the tap, across search, “Scan again” and the food
+    form. “Change camera” lets the user try another one. If the saved device
+    disappears, forget it and rediscover the cameras once.
 *   **Camera permission and errors.** The browser asks for the camera the
     first time. Errors, each with "Use a photo" and "Type it instead":
 

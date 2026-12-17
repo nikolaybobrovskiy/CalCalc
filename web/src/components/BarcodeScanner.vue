@@ -1,37 +1,48 @@
 <script setup lang="ts">
 import { t } from '@/locale'
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import {
   FRAME_INTERVAL_MS,
   grabFrame,
   HINT_AFTER_MS,
+  listCameras,
   NoCameraApiError,
   openCamera,
+  rememberCamera,
+  savedCameraId,
   SCANNER_MESSAGES as MESSAGES,
   stopStream,
   type BarcodeReader,
 } from '@/lib/scanner'
 
-// The full-screen barcode scanner (design: Barcodes, item 70): the live back camera with a frame to
+// The full-screen barcode scanner (design: Barcodes, item 70): the live camera with a frame to
 // aim with, a read about every 200 ms of the middle of the picture, and Cancel, "Use a photo" and
 // "Type it instead". The camera request comes from the tap that opened it (BarcodeButton), so this
 // view gets the stream as a promise; "Try again" asks for the camera again in its own tap.
-const props = defineProps<{ camera: Promise<MediaStream>; reader: Promise<BarcodeReader> }>()
+const props = defineProps<{ cameraId?: string; camera: Promise<MediaStream>; reader: Promise<BarcodeReader> }>()
 const emit = defineEmits<{ code: [code: string]; cancel: []; type: [] }>()
 
 type View =
   | { kind: 'starting' }
+  | { kind: 'choosing' }
   | { kind: 'scanning' }
   | { kind: 'photo' }
   | { kind: 'reading' }
   | { kind: 'error'; message: string; canRetry: boolean }
 
 const view = ref<View>({ kind: 'starting' })
+const cameras = shallowRef<MediaDeviceInfo[]>([])
+const cameraId = ref(props.cameraId ?? '')
+const canChangeCamera = computed(() => {
+  if (view.value.kind === 'error' && view.value.canRetry) return cameras.value.length > 1 || !!cameraId.value
+  return view.value.kind === 'scanning' && cameras.value.length > 1
+})
 const hint = ref(false)
 const video = ref<HTMLVideoElement | null>(null)
 const photoInput = ref<HTMLInputElement | null>(null)
 
 let stream: MediaStream | null = null
+let retryId = cameraId.value
 /** Counts camera starts; a stream that arrives for an older start, or after the end, is stopped. */
 let generation = 0
 let done = false
@@ -43,7 +54,7 @@ let pickingPhoto = false
 let loadedReader: BarcodeReader | null = null
 let canvas: HTMLCanvasElement | null = null
 
-function cameraMessage(error: unknown): { message: string; canRetry: boolean } {
+function cameraMessage(error: unknown): { message: string; canRetry: boolean; missing?: boolean } {
   if (error instanceof NoCameraApiError) {
     return { message: MESSAGES.insecure, canRetry: false }
   }
@@ -54,7 +65,7 @@ function cameraMessage(error: unknown): { message: string; canRetry: boolean } {
       return { message: MESSAGES.denied, canRetry: true }
     case 'NotFoundError':
     case 'OverconstrainedError':
-      return { message: MESSAGES.noCamera, canRetry: true }
+      return { message: MESSAGES.noCamera, canRetry: true, missing: true }
     case 'NotReadableError':
       return { message: MESSAGES.inUse, canRetry: true }
     default:
@@ -87,18 +98,61 @@ function showError(message: string, canRetry: boolean): void {
   }
 }
 
-function start(camera: Promise<MediaStream>): void {
+function cameraName(camera: MediaDeviceInfo, index: number): string {
+  const label = camera.label.trim()
+  if (!label) return t('Camera {number}', { number: index + 1 })
+  const repeated = cameras.value.some(other => other !== camera && other.label.trim() === label)
+  return repeated ? `${label} (${index + 1})` : label
+}
+
+function chooseCamera(): void {
+  // A busy saved camera can fail before we get a chance to list the alternatives.
+  if (cameras.value.length < 2) {
+    start(openCamera(), '')
+    return
+  }
   stopCamera()
+  view.value = { kind: 'choosing' }
+}
+
+function selectCamera(id: string): void {
+  if (!done && view.value.kind === 'choosing') start(openCamera(id), id)
+}
+
+function start(camera: Promise<MediaStream>, requestedId = cameraId.value): void {
+  stopCamera()
+  retryId = requestedId
   pickingPhoto = false
   const mine = generation
   view.value = { kind: 'starting' }
   hint.value = false
-  camera.then((s) => {
+  camera.then(async (s) => {
     if (done || mine !== generation) {
       stopStream(s)
       return
     }
     stream = s
+    if (!requestedId) {
+      // The first stream doubles as the permission request. Don't decode behind the picker.
+      const devices = await listCameras()
+      if (done || mine !== generation) return
+      cameras.value = devices
+      if (devices.length > 1) {
+        chooseCamera()
+        return
+      }
+    } else {
+      if (requestedId !== cameraId.value) {
+        cameraId.value = requestedId
+        rememberCamera(requestedId)
+      }
+      // A remembered camera can scan immediately. Only the switch button needs the list.
+      if (!cameras.value.length) {
+        void listCameras().then(devices => {
+          if (!done && mine === generation) cameras.value = devices
+        })
+      }
+    }
     if (video.value) {
       video.value.srcObject = s
       try {
@@ -114,7 +168,14 @@ function start(camera: Promise<MediaStream>): void {
     }, HINT_AFTER_MS)
   }, (error: unknown) => {
     if (!done && mine === generation) {
-      const { message, canRetry } = cameraMessage(error)
+      const { message, canRetry, missing } = cameraMessage(error)
+      // Device IDs can expire. Rediscover once, never retry a permission denial automatically.
+      if (missing && requestedId && requestedId === cameraId.value) {
+        cameraId.value = ''
+        if (savedCameraId() === requestedId) rememberCamera('')
+        start(openCamera())
+        return
+      }
       showError(message, canRetry)
     }
   })
@@ -168,7 +229,7 @@ function typeInstead(): void {
 
 /** "Try again": its own tap asks for the camera again. */
 function retry(): void {
-  start(openCamera())
+  start(openCamera(retryId), retryId)
 }
 
 function usePhoto(): void {
@@ -250,15 +311,34 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="scanner" role="dialog" aria-modal="true" :aria-label="t('Scan a barcode')" data-test="barcode-scanner">
-    <video ref="video" class="video" playsinline muted autoplay data-test="scanner-video" />
+    <video v-show="view.kind !== 'choosing'" ref="video" class="video" playsinline muted autoplay data-test="scanner-video" />
+    <div v-if="view.kind === 'choosing'" class="camera-picker">
+      <div class="camera-options" role="group" :aria-label="t('Choose camera')">
+        <h2>{{ t('Choose camera') }}</h2>
+        <p>{{ t('This browser will remember your choice for barcode scans.') }}</p>
+        <button
+          v-for="(device, index) in cameras"
+          :key="device.deviceId"
+          type="button"
+          class="btn"
+          :class="{ active: device.deviceId === cameraId }"
+          :aria-pressed="device.deviceId === cameraId"
+          data-test="scanner-camera-option"
+          @click="selectCamera(device.deviceId)"
+        >
+          {{ cameraName(device, index) }}
+        </button>
+      </div>
+    </div>
     <div v-if="view.kind === 'starting' || view.kind === 'scanning'" class="frame" aria-hidden="true" />
     <div class="panel">
       <p v-if="view.kind === 'starting'" class="text">{{ t('Starting the camera…') }}</p>
       <p v-else-if="view.kind === 'scanning'" class="text">{{ t(hint ? MESSAGES.hint : 'Point the camera at the barcode') }}</p>
       <p v-else-if="view.kind === 'reading'" class="text" role="status">{{ t('Reading the photo…') }}</p>
       <p v-else-if="view.kind === 'photo'" class="text">{{ t('Take or pick a photo of the barcode.') }}</p>
-      <p v-else class="text error" role="alert" data-test="scanner-error">{{ t(view.message) }}</p>
+      <p v-else-if="view.kind === 'error'" class="text error" role="alert" data-test="scanner-error">{{ t(view.message) }}</p>
       <div class="actions">
+        <button v-if="canChangeCamera" type="button" class="btn" data-test="scanner-change-camera" @click="chooseCamera">{{ t('Change camera') }}</button>
         <button v-if="(view.kind === 'error' && view.canRetry) || view.kind === 'photo'" type="button" class="btn" data-test="scanner-retry" @click="retry">{{ t('Try again') }}</button>
         <button type="button" class="btn" data-test="scanner-photo" @click="usePhoto">{{ t('Use a photo') }}</button>
         <button type="button" class="btn" data-test="scanner-type" @click="typeInstead">{{ t('Type it instead') }}</button>
@@ -296,6 +376,29 @@ onBeforeUnmount(() => {
   min-height: 0;
   width: 100%;
   object-fit: cover;
+}
+
+.camera-picker {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  padding: calc(var(--space-4) + env(safe-area-inset-top)) var(--space-4) var(--space-4);
+}
+
+.camera-options {
+  width: 100%;
+  max-width: var(--content-width);
+  margin: auto;
+  display: grid;
+  gap: var(--space-3);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.camera-options h2,
+.camera-options p {
+  margin: 0;
 }
 
 .frame {

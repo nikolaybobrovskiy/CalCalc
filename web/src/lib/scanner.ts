@@ -107,11 +107,42 @@ export class NoCameraApiError extends Error {
   }
 }
 
-/**
- * Asks for the back camera. Call it straight from a tap handler, before any `await`: iPhone Safari
- * only allows the camera as part of the user's tap.
- */
-export function openCamera(): Promise<MediaStream> {
+const CAMERA_KEY = 'calcalc.barcodeCameraId'
+
+/** A scanner preference on this device, not part of a food or an account. */
+export function savedCameraId(): string {
+  try {
+    return localStorage.getItem(CAMERA_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function rememberCamera(id: string): void {
+  try {
+    if (id) localStorage.setItem(CAMERA_KEY, id)
+    else localStorage.removeItem(CAMERA_KEY)
+  } catch {
+    // The chosen camera still works for this scan when storage is blocked.
+  }
+}
+
+/** Ask while a camera is open, so the browser can supply the device IDs and names. */
+export async function listCameras(): Promise<MediaDeviceInfo[]> {
+  try {
+    const cameras = new Map<string, MediaDeviceInfo>()
+    for (const device of await navigator.mediaDevices.enumerateDevices()) {
+      if (device.kind === 'videoinput' && device.deviceId) cameras.set(device.deviceId, device)
+    }
+    return [...cameras.values()]
+  } catch {
+    // No enumeration API or access to the list: keep using the open stream.
+    return []
+  }
+}
+
+/** Request the chosen camera, or prefer the back camera. Call directly in the tap, before any await. */
+export function openCamera(deviceId = ''): Promise<MediaStream> {
   const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices
   if (!media?.getUserMedia) {
     return Promise.reject(new NoCameraApiError())
@@ -122,7 +153,7 @@ export function openCamera(): Promise<MediaStream> {
     focusDistance: { ideal: 0.075 },
     pointsOfInterest: [{ x: 0.5, y: 0.5 }],
   }
-  const video = { facingMode: 'environment', ...focus }
+  const video = deviceId ? { deviceId: { exact: deviceId }, ...focus } : { facingMode: 'environment', ...focus }
   return media.getUserMedia({ video, audio: false }).then((stream) => {
     // Some browsers expose camera controls only on the live track. Zoom lets the user
     // hold the phone farther away without making the barcode smaller in the frame.
