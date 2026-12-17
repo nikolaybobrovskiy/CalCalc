@@ -116,7 +116,31 @@ export function openCamera(): Promise<MediaStream> {
   if (!media?.getUserMedia) {
     return Promise.reject(new NoCameraApiError())
   }
-  return media.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+  // Prefer the middle of the aiming frame at 15 cm, without locking the lens at that distance.
+  const focus = {
+    focusMode: { ideal: 'continuous' },
+    focusDistance: { ideal: 0.15 },
+    pointsOfInterest: [{ x: 0.5, y: 0.5 }],
+  }
+  const video = { facingMode: 'environment', ...focus }
+  return media.getUserMedia({ video, audio: false }).then((stream) => {
+    // Some browsers expose camera controls only on the live track. Zoom lets the user
+    // hold the phone farther away without making the barcode smaller in the frame.
+    const track = stream.getVideoTracks?.()[0]
+    if (track?.applyConstraints) {
+      try {
+        const caps = track.getCapabilities?.() as MediaTrackCapabilities & { zoom?: { min: number; max: number } }
+        const zoom = caps?.zoom
+        const settings = zoom && zoom.min <= 1.5 && zoom.max >= 1.5
+          ? { ...focus, zoom: { ideal: 1.5 } }
+          : focus
+        void track.applyConstraints(settings as MediaTrackConstraints).catch(() => undefined)
+      } catch {
+        // Optional camera controls must never delay or prevent scanning.
+      }
+    }
+    return stream
+  })
 }
 
 /** Stops every track of a stream. */

@@ -96,8 +96,34 @@ describe('BarcodeScanner', () => {
     await wrapper.find('[data-test="barcode-button"]').trigger('click')
 
     expect(getUserMedia).toHaveBeenCalledTimes(1)
-    expect(getUserMedia).toHaveBeenCalledWith({ video: { facingMode: 'environment' }, audio: false })
+    expect(getUserMedia).toHaveBeenCalledWith({
+      video: {
+        facingMode: 'environment',
+        focusMode: { ideal: 'continuous' },
+        focusDistance: { ideal: 0.15 },
+        pointsOfInterest: [{ x: 0.5, y: 0.5 }],
+      },
+      audio: false,
+    })
     expect(scanner.loadReader).toHaveBeenCalledTimes(1)
+  })
+
+  it('tries modest zoom on a capable camera and keeps scanning if tuning fails', async () => {
+    const { stream, stop } = fakeStream()
+    const applyConstraints = vi.fn().mockRejectedValue(new Error('unsupported combination'))
+    const track = { getCapabilities: () => ({ zoom: { min: 1, max: 3 } }), applyConstraints, stop }
+    Object.assign(stream, { getVideoTracks: () => [track] })
+    getUserMedia.mockResolvedValueOnce(stream)
+    const reader = fakeReader()
+    scanner.loadReader.mockResolvedValueOnce(reader)
+    const wrapper = mount(BarcodeButton, { attachTo: document.body })
+    await wrapper.find('[data-test="barcode-button"]').trigger('click')
+    await flushPromises()
+    expect(applyConstraints).toHaveBeenCalledWith(expect.objectContaining({ zoom: { ideal: 1.5 } }))
+    await vi.advanceTimersByTimeAsync(200)
+    expect(reader.readFrame).toHaveBeenCalled()
+    wrapper.unmount()
+    expect(stop).toHaveBeenCalled()
   })
 
   it('asks for the camera again on "Try again"', async () => {
