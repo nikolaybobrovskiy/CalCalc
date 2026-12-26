@@ -741,6 +741,57 @@ describe('sync engine', () => {
   })
 
   describe('30-day window', () => {
+    it('recomputes cumulative balance offline from the last pull plus unsynced journal changes', async () => {
+      const goal = {
+        startDate: '2026-09-28', weeklyKcal: 12500,
+        days: { monday: 1800, tuesday: 1900, wednesday: 0, thursday: 1800, friday: 2000, saturday: 2500, sunday: 2500 },
+      }
+      const pull = server.transport.pull
+      server.transport.pull = async (...args) => ({ ...await pull(...args), goal, kcalBeforeWindow: 1000.2 })
+      server.addEntry({ id: id(), date: '2026-10-05', kcal: 123.4 })
+      server.addEntry({ id: id(), date: '2026-11-04', kcal: 700 })
+      await engine.syncNow()
+      online = false
+      await closeLocalDb()
+      const quick = { kcal: 250.5, protein: null, fat: null, carbs: null, note: null }
+      const entry = id()
+      await createEntry({ id: entry, date: TODAY, foodId: null, newFood: null, grams: null, portionFraction: null, quick })
+      expect((await getDay(TODAY)).calorieGoal).toEqual({
+        startDate: goal.startDate, weeklyKcal: 12500, daysElapsed: 37, dayKcal: 1900,
+        plannedKcal: 66200, actualKcal: 1374.1, deltaKcal: -64825.9,
+      })
+      expect((await getDay('2026-11-02')).calorieGoal?.actualKcal).toBe(1123.6)
+      await updateEntry(entry, { date: TODAY, grams: null, portionFraction: null, quick: { ...quick, kcal: 10 } })
+      expect((await getDay(TODAY)).calorieGoal?.actualKcal).toBe(1133.6)
+      // Backdating across the cutoff must not make an unsent entry disappear from the total.
+      await updateEntry(entry, { date: '2026-10-04', grams: null, portionFraction: null, quick: { ...quick, kcal: 10 } })
+      expect((await getDay(TODAY)).calorieGoal?.actualKcal).toBe(1133.6)
+      await deleteEntry(entry)
+      vi.setSystemTime(new Date(2026, 10, 4, 9))
+      expect((await getDay('2026-11-04')).calorieGoal).toMatchObject({ dayKcal: 0, actualKcal: 1823.6 })
+      expect(server.pulls).toHaveLength(1)
+    })
+
+    it('replaces the goal on idle pulls, excludes earlier entries and clears disabled plans', async () => {
+      const goal = {
+        startDate: '2026-11-02', weeklyKcal: 12500,
+        days: { monday: 1800, tuesday: 1900, wednesday: 0, thursday: 1800, friday: 2000, saturday: 2500, sunday: 2500 },
+      }
+      const pull = server.transport.pull
+      server.transport.pull = async (...args) => ({ ...await pull(...args), goal, kcalBeforeWindow: 0 })
+      server.addEntry({ id: id(), date: '2026-11-01', kcal: 550 })
+      server.addEntry({ id: id(), date: '2026-11-02', kcal: 200 })
+      await engine.syncNow()
+      expect((await getDay('2026-11-01')).calorieGoal).toBeNull()
+      expect((await getDay(TODAY)).calorieGoal).toMatchObject({ actualKcal: 200, plannedKcal: 3700 })
+      goal.days.monday = 1500
+      await engine.syncNow()
+      expect((await getDay(TODAY)).calorieGoal?.plannedKcal).toBe(3400)
+      server.transport.pull = async (...args) => ({ ...await pull(...args), goal: null, kcalBeforeWindow: 0 })
+      await engine.syncNow()
+      expect((await getDay(TODAY)).calorieGoal).toBeNull()
+    })
+
     it('pulls entries from 29 days back, keeps older ones out, and drops a day once it leaves the window', async () => {
       server.addEntry({ id: id(), date: TODAY, kcal: 500 })
       const edge = id()

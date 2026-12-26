@@ -5,7 +5,7 @@
 // `idb` is a small promise wrapper over IndexedDB (about 1 kB, no other dependencies); the plain
 // IndexedDB API is callback based, which makes multi-step transactions hard to read.
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb'
-import type { EntrySync, FoodSync, ManufacturerSync, PushOp, SyncOpType } from '@/api/types'
+import type { CalorieGoal, EntrySync, FoodSync, ManufacturerSync, PushOp, SyncOpType } from '@/api/types'
 
 export const DB_NAME = 'calcalc'
 /** 1: the first stores; 2: the `barcode` index on foods. */
@@ -60,7 +60,11 @@ export interface ShadowRecord {
   pulled?: boolean
 }
 
+export const META_KEY = 'sync'
+
 export interface SyncMeta {
+  /** The prefix ends immediately before `from`, fixed until the next complete pull. */
+  balance?: { goal: CalorieGoal; from: string; prior: number } | null
   /** The server cursor after the last applied pull page. */
   cursor: number
   /** The first day of the window the copy was pulled for. */

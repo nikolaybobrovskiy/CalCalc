@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ApiError, request } from '@/api/client'
 import type { CalorieGoal, WeekdayKcal } from '@/api/types'
 import { Kernel } from '@/core'
+import { notifyLocalWrite } from '@/data/changes'
 import { useToasts } from '@/composables/useToasts'
 import { formatAmount } from '@/lib/nutrition'
 import { t } from '@/locale'
@@ -196,6 +197,7 @@ async function save(): Promise<void> {
       startDate: startDate.value,
     }
     await request<{ goal: CalorieGoal }>('PUT', '/api/calorie-goal', payload, controller.signal)
+    notifyLocalWrite()
     configured.value = true
     show('Plan saved.')
     await router.push('/')
@@ -230,6 +232,7 @@ async function disable(): Promise<void> {
   busy.value = true
   try {
     await request('DELETE', '/api/calorie-goal', undefined, controller.signal)
+    notifyLocalWrite()
     configured.value = false
     show('Plan disabled.')
     await router.push('/')

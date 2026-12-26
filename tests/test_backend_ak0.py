@@ -565,6 +565,21 @@ class CalCalcBackendIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 200, msg=raw.decode('utf-8', 'replace'))
         pulled = json.loads(raw)
         self.assertTrue(any(m['name'] == 'Synced Brand' for m in pulled['manufacturers']))
+        self.assertEqual(pulled['goal']['startDate'], '2026-12-14')
+        self.assertEqual(pulled['goal']['days']['tuesday'], 2200)
+        self.assertEqual(pulled['kcalBeforeWindow'], 0)
+
+        # An idle pull still carries the plan and an exclusive, moving history cutoff.
+        for start, expected in [('2026-12-15', 0), ('2026-12-16', 350)]:
+            code, _, raw = _http(
+                self.base_url, 'GET', f"/api/sync/pull?since={pulled['cursor']}&entriesFrom={start}",
+                headers=self._auth_headers(cookie, owner_id),
+            )
+            self.assertEqual(code, 200)
+            page = json.loads(raw)
+            self.assertEqual(page['entries'], [])
+            self.assertEqual(page['goal'], pulled['goal'])
+            self.assertEqual(page['kcalBeforeWindow'], expected)
 
         # Authenticated unknown /api/* returns 404 JSON problem (not SPA index.html)
         code, _, body = _http(

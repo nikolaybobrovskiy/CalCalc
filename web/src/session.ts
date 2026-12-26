@@ -19,7 +19,11 @@ export function createSession(reload: () => void = () => window.location.reload(
   const state = reactive({ user: null as AuthUser | null, ready: false, offline: false, error: '' })
   let invalidating: Promise<void> | null = null
   let booting: Promise<void> | null = null
+  let checking: AbortController | null = null
+  let ended = false
   async function drain(): Promise<void> {
+    ended = true
+    checking?.abort()
     state.user = null
     state.ready = false
     const { toasts, dismiss } = useToasts()
@@ -36,42 +40,72 @@ export function createSession(reload: () => void = () => window.location.reload(
     if (!invalidating) invalidating = drain().then(reload)
     return invalidating
   }
-  async function accept(user: AuthUser, offline: boolean): Promise<void> {
-    if (!user.isEnabled) throw new Error('This account is disabled.')
-    await selectLocalAccount(user)
-    if (invalidating) return
-    state.user = user
-    state.offline = offline
-    state.ready = true
-    if (!offline) {
-      localStorage.setItem(ACCOUNT_KEY, JSON.stringify(user))
-      appSync.start()
+  async function verify(): Promise<void> {
+    if (ended || checking) return
+    const controller = new AbortController()
+    checking = controller
+    const timeout = setTimeout(() => controller.abort(), 10_000)
+    try {
+      const { data } = await request<AuthUser>('GET', '/api/auth/me', undefined, controller.signal)
+      if (ended) return
+      if (state.user) {
+        const roleChanged = !state.offline && data?.isAdmin !== state.user.isAdmin
+        if (!data?.isEnabled || data.id !== localAccountId() || roleChanged) return invalidate()
+      }
+      if (!data?.isEnabled) throw new Error('This account is disabled.')
+      // Do not reopen the database or remount an editor when the cached user is confirmed.
+      const start = !state.user || state.offline
+      if (!state.user) await selectLocalAccount(data)
+      if (ended) {
+        lockLocalAccount()
+        return
+      }
+      localStorage.setItem(ACCOUNT_KEY, JSON.stringify(data))
+      state.user = data
+      state.offline = false
+      state.ready = true
+      if (start) appSync.start()
+    } catch (error) {
+      if (ended) return
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.kind === 'session')) {
+        if (state.user) return invalidate()
+        localStorage.removeItem(ACCOUNT_KEY)
+      } else if (!state.user) {
+        state.error = error instanceof Error ? error.message : 'Unable to verify session.'
+      }
+      state.ready = true
+    } finally {
+      clearTimeout(timeout)
+      checking = null
     }
   }
   function boot(): Promise<void> {
     if (booting) return booting
     lockLocalAccount()
     booting = (async () => {
-      try {
-        const { data } = await request<AuthUser>('GET', '/api/auth/me')
-        if (invalidating) return
-        await accept(data, false)
-      } catch (error) {
-        if (invalidating) return
-        const cached = cachedAccount()
-        if (error instanceof ApiError && error.kind === 'unreachable' && cached) {
-          await accept(cached, true)
-        } else {
-          state.user = null
+      const cached = cachedAccount()
+      if (cached) {
+        // Even manual sync triggers must wait for /me. The journal only needs IndexedDB.
+        appSync.stop()
+        try {
+          await selectLocalAccount(cached)
+          if (ended) {
+            lockLocalAccount()
+            return
+          }
+          state.user = cached
+          state.offline = true
           state.ready = true
-          if (error instanceof ApiError && error.status === 401) localStorage.removeItem(ACCOUNT_KEY)
-          else state.error = error instanceof Error ? error.message : 'Unable to verify session.'
+        } catch {
+          lockLocalAccount()
         }
       }
+      // Only the admin route awaits this promise; App renders as soon as ready is set.
+      await verify()
     })()
     return booting
   }
-  return { state, boot, invalidate, drain, canAdmin: () => !!state.user?.isAdmin && !state.offline }
+  return { state, boot, verify, invalidate, drain, canAdmin: () => !!state.user?.isAdmin && !state.offline }
 }
 export const session = createSession()
 
@@ -80,17 +114,10 @@ export function installSessionEvents(): () => void {
   const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('calcalc.session') : null
   const changed = (): void => { void session.invalidate() }
   const storage = (event: StorageEvent): void => { if (event.key === EVENT_KEY || event.key === null) changed() }
-  const revalidate = async (): Promise<void> => {
-    if (!session.state.user) return
-    // Offline authorization never resumes sending data until /me has verified the same account.
-    try {
-      const { data } = await request<AuthUser>('GET', '/api/auth/me')
-      if (data.id !== localAccountId() || !data.isEnabled || session.state.offline || data.isAdmin !== session.state.user?.isAdmin) changed()
-    } catch (error) {
-      if (error instanceof ApiError && (error.status === 401 || error.kind === 'session')) changed()
-    }
-  }
+  const revalidate = (): void => { if (session.state.user) void session.verify() }
   const visible = (): void => { if (document.visibilityState === 'visible') void revalidate() }
+  // A server or tunnel may recover without a browser online event.
+  const retry = setInterval(() => { if (session.state.offline && navigator.onLine) visible() }, 30_000)
   if (channel) channel.onmessage = (event: MessageEvent) => {
     if (event.data?.sender !== sessionSender) changed()
   }
@@ -98,6 +125,7 @@ export function installSessionEvents(): () => void {
   window.addEventListener('online', revalidate)
   document.addEventListener('visibilitychange', visible)
   return () => {
+    clearInterval(retry)
     setSessionFailureHandler(() => undefined)
     channel?.close()
     window.removeEventListener('storage', storage)

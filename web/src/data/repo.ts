@@ -15,6 +15,7 @@ import type {
   FavoriteState,
   FoodState,
   FoodView,
+  GoalBalance,
   ManufacturerView,
   NutritionValues,
   PushOp,
@@ -32,6 +33,7 @@ import {
   favoriteKey,
   foodKey,
   manufacturerKey,
+  META_KEY,
   readTx,
   transact,
   type ItemKey,
@@ -496,6 +498,44 @@ function newFoodRow(now: string): LocalFood {
 
 // ---- days and entries -----------------------------------------------------------------------
 
+// Match the server's Date.DayNumber (0001-01-01 = 0), independent of local DST transitions.
+function dayNumber(date: string): number {
+  return (Date.parse(date) - Date.parse('0001-01-01')) / 86_400_000
+}
+
+async function localBalance(tx: ReadTx, date: string): Promise<GoalBalance | null> {
+  const snapshot = (await tx.objectStore('meta').get(META_KEY))?.balance
+  if (!snapshot || date < snapshot.from || date < snapshot.goal.startDate) return null
+  const { days, startDate } = snapshot.goal
+  const plan = {
+    mon: days.monday, tue: days.tuesday, wed: days.wednesday, thu: days.thursday,
+    fri: days.friday, sat: days.saturday, sun: days.sunday,
+  }
+  // Use the last synced cutoff, not today's rolling window: days that aged out
+  // while offline have not yet been included in the server's prefix.
+  const rows = await tx.objectStore('entries').index('date').getAll(IDBKeyRange.bound(startDate, date))
+  let actual = { kcal: snapshot.prior, protein: 0, fat: 0, carbs: 0 }
+  const waiting = new Set<ItemKey>()
+  if (startDate < snapshot.from) {
+    // A pending edit can cross the cutoff in either direction. Replace the old
+    // contribution in the prefix once per entry, not once per queued operation.
+    const shadows = await tx.objectStore('shadows').getAll(IDBKeyRange.bound(entryKey(''), entryKey('\uffff')))
+    for (const { itemKey, row } of shadows) {
+      waiting.add(itemKey)
+      if (row && 'date' in row && !row.deletedAt && row.date >= startDate && row.date < snapshot.from) {
+        actual = Kernel.addNutritionTotals(actual, { kcal: -row.kcal, protein: 0, fat: 0, carbs: 0 })
+      }
+    }
+  }
+  for (const row of rows) {
+    if (!row.deletedAt && (row.date >= snapshot.from || waiting.has(entryKey(row.id)))) {
+      actual = Kernel.addNutritionTotals(actual, row)
+    }
+  }
+  const balance = Kernel.goalBalance(plan, dayNumber(startDate), dayNumber(date), actual.kcal)
+  return { ...balance, startDate, daysElapsed: Number(balance.daysElapsed), actualKcal: actual.kcal }
+}
+
 /**
  * A day: entries in logging order and totals summed from the stored entry totals. Days in the
  * window come from the device. A day before the window comes from the server and is not stored on
@@ -507,7 +547,8 @@ export async function getDay(date: string, signal?: AbortSignal): Promise<DayVie
   if (date >= windowStart()) {
     return readTx(async (tx) => {
       const rows = (await tx.objectStore('entries').index('date').getAll(date)).filter((e) => !e.deletedAt).sort(byLoggedAt)
-      return dayView(tx, date, rows)
+      const day = await dayView(tx, date, rows)
+      return { ...day, calorieGoal: await localBalance(tx, date) }
     })
   }
 

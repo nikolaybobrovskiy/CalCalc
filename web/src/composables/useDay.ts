@@ -1,10 +1,10 @@
 import { isRef, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
-import { ApiError, getServerDay } from '@/api/client'
+import { ApiError } from '@/api/client'
 import { dataVersion } from '@/data/changes'
 import { getDay } from '@/data/repo'
 import type { DayView } from '@/api/types'
 
-/** Loads a day (entries and totals) in one request and reloads it when the date changes. */
+/** Load entries, totals and balance from one snapshot and refresh them together. */
 export function useDay(date: Ref<string> | string, load: (date: string, signal: AbortSignal) => Promise<DayView> = getDay) {
   const dateRef = isRef(date) ? date : ref(date)
   const day = shallowRef<DayView | null>(null)
@@ -28,12 +28,6 @@ export function useDay(date: Ref<string> | string, load: (date: string, signal: 
       if (current === controller) {
         day.value = result
         error.value = null
-        // Recent days come from IndexedDB. Never block local rendering on the online-only balance.
-        if (!('calorieGoal' in result) && navigator.onLine) {
-          void getServerDay(requested, current.signal).then(({ calorieGoal }) => {
-            if (current === controller) day.value = { ...result, calorieGoal }
-          }).catch(() => { /* Offline: keep the local day without a balance. */ })
-        }
       }
     } catch (e) {
       if (current === controller) {

@@ -365,6 +365,9 @@ export interface EntrySync {
 }
 
 export interface SyncPullView {
+  /** Present on the final page, even if the cursor did not change. */
+  goal?: CalorieGoal | null
+  kcalBeforeWindow?: number
   cursor: number
   hasMore: boolean
   reset: boolean

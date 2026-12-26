@@ -984,8 +984,8 @@ fn stored_goal(row: Option<GoalRow>) -> Option<StoredGoal> {
     }
 }
 
-fn goal_response(goal: Option<StoredGoal>) -> HttpResponse {
-    let settings: Option<GoalSettings> = match goal {
+fn goal_settings(goal: Option<StoredGoal>) -> Option<GoalSettings> {
+    match goal {
         Option::None => Option::None,
         Option::Some(g) => {
             let p = g.plan;
@@ -997,8 +997,11 @@ fn goal_response(goal: Option<StoredGoal>) -> HttpResponse {
                 weekly_kcal: calcalc_core.weekly_kcal_total(p), start_date: g.start_date,
             })
         },
-    };
-    HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(GoalResponse { goal: settings }))
+    }
+}
+
+fn goal_response(goal: Option<StoredGoal>) -> HttpResponse {
+    HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(GoalResponse { goal: goal_settings(goal) }))
 }
 
 fn check_day(errors: Map<string, List<string>>, key: string, value: Option<decimal96>) -> Map<string, List<string>> {
@@ -2573,7 +2576,15 @@ struct DeletedEntrySync { id: Uuid, deleted_at: Option<Instant> }
 struct SyncPullView {
     cursor: i64, has_more: bool, reset: bool, manufacturers: List<ManufacturerSync>, foods: List<FoodSync>,
     entries: List<EntrySync>, deleted_entries: List<DeletedEntrySync>, entries_outside_window: List<Uuid>,
+    goal: Option<GoalSettings>, kcal_before_window: decimal96,
 }
+
+query read goal_history(start: Date, cutoff: Date) -> many<decimal96>
+on calcalc_db(Entries) scope(tenant)
+sql """
+    SELECT Kcal FROM Entries WHERE UserId = :tenant_user AND DeletedAt IS NULL
+        AND Date >= :start AND Date < :cutoff
+"""
 
 query read sync_high() -> one<i64>
 on calcalc_db(SyncCounters) scope(shared)
@@ -2649,7 +2660,7 @@ fn to_food_sync(r: PullFoodRow, rows: List<PortionVersion>) -> FoodSync {
 
 handler sync_pull_page(since: Option<string>, start: Option<string>, limit: Option<string>, trace: string)
     -> Result<HttpResponse, DbError>
-caps(auth.user, db.read(SyncCounters, Manufacturers, Foods, FoodUserStates, Portions, Entries)) {
+caps(auth.user, db.read(SyncCounters, Manufacturers, Foods, FoodUserStates, Portions, Entries, Users)) {
     match sync_page.parse(option_or(since, ""), option_or(start, ""), option_or(limit, "")) {
         Result::Err(e) => Result::Ok(validation_problem(e, trace)),
         Result::Ok(w) => transaction(read) {
@@ -2666,7 +2677,18 @@ caps(auth.user, db.read(SyncCounters, Manufacturers, Foods, FoodUserStates, Port
                 pull_foods(lo, hi)?
             } else { [] };
             let foods = for r in rows { to_food_sync(r, portion_versions(r.id)?) };
+            // Only the last page has a complete window. Include idle pulls: plan edits
+            // and the moving date boundary need not advance the sync cursor.
+            let goal: Option<GoalSettings> = if page.has_more { Option::None } else { goal_settings(stored_goal(read_goal()?)) };
+            let prior = match goal {
+                Option::None => 0m,
+                Option::Some(g) => {
+                    let amounts = goal_history(g.start_date, w.start)?;
+                    for kcal in amounts fold acc = 0m { acc + kcal }
+                },
+            };
             let view = SyncPullView { cursor: hi, has_more: page.has_more, reset: reset,
+                goal: goal, kcal_before_window: prior,
                 manufacturers: pull_makers(lo, hi)?, foods: foods, entries: pull_entries(lo, hi, w.start, EntryKind::Quick)?,
                 deleted_entries: pull_deleted(lo, hi)?, entries_outside_window: pull_outside(lo, hi, w.start)? };
             Result::Ok(HttpResponse::Json(200, "application/json; charset=utf-8", json_encode(view)))

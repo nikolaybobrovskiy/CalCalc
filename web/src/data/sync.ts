@@ -32,6 +32,7 @@ import {
   localAccountId,
   foodKey,
   manufacturerKey,
+  META_KEY,
   readTx,
   transact,
   type AppliedChange,
@@ -53,7 +54,6 @@ export const SYNC_INTERVAL_MS = 60_000
 export const RETRY_FIRST_MS = 2_000
 export const RETRY_MAX_MS = 60_000
 export const VERSION_MISMATCH_MESSAGE = 'This app version does not match the server; the page reloads.'
-const META_KEY = 'sync'
 
 export interface SyncTransport {
   pull: (since: number, entriesFrom: string, limit: number) => Promise<SyncPullView>
@@ -421,7 +421,14 @@ async function applyPage(
     }
     const meta = await tx.objectStore('meta').get(META_KEY)
     const recheckFrom = meta?.recheckFrom ?? (overlap ? startSince : null)
-    await tx.objectStore('meta').put({ ...meta, cursor: view.cursor, entriesFrom, recheckFrom }, META_KEY)
+    const next = { ...meta, cursor: view.cursor, entriesFrom, recheckFrom }
+    if (reset) delete next.balance
+    if (!view.hasMore) {
+      next.balance = view.goal && view.kcalBeforeWindow != null
+        ? { goal: view.goal, from: entriesFrom, prior: view.kcalBeforeWindow }
+        : null
+    }
+    await tx.objectStore('meta').put(next, META_KEY)
     return overlap
   })
 }

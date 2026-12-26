@@ -175,7 +175,7 @@ it('does not revalidate when the document becomes hidden', async () => {
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it('requires a reload before an offline account resumes online sync', async () => {
+it('resumes sync in place after verifying the same offline account', async () => {
   localStorage.setItem('calcalc.account', JSON.stringify(user))
   vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline') }))
   await bootWithEvents()
@@ -183,9 +183,10 @@ it('requires a reload before an offline account resumes online sync', async () =
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(user))))
   browserWindow.dispatchEvent(new Event('online'))
   await flushPromises()
-  expect(auth.session.state.user).toBeNull()
-  expect(sync.appSync.start).not.toHaveBeenCalled()
-  expect(reload).toHaveBeenCalledOnce()
+  expect(auth.session.state.user).toEqual(user)
+  expect(auth.session.state.offline).toBe(false)
+  expect(sync.appSync.start).toHaveBeenCalledOnce()
+  expect(reload).not.toHaveBeenCalled()
 })
 
 it('removes event listeners, closes the channel, and uninstalls the HTTP failure callback', async () => {

@@ -2,15 +2,16 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/api/client'
+import { onLocalWrite } from '@/data/changes'
 import { setLocale } from '@/locale'
 import CalorieGoalView from './CalorieGoalView.vue'
 import DayView from './DayView.vue'
 
-const api = vi.hoisted(() => ({ request: vi.fn(), getServerDay: vi.fn() }))
+const api = vi.hoisted(() => ({ request: vi.fn(), getServerDay: vi.fn(), getDay: vi.fn() }))
 vi.mock('@/api/client', async (original) => ({ ...await original<typeof import('@/api/client')>(), ...api }))
 vi.mock('@/data/repo', async (original) => ({
   ...await original<typeof import('@/data/repo')>(),
-  getDay: async () => ({ entries: [], totals: { kcal: 474, protein: 30.6, carbs: 20.1, fat: 31.2 } }),
+  getDay: api.getDay,
 }))
 
 const sampleGoal = {
@@ -37,7 +38,8 @@ function makeRouter() {
 }
 
 it('shows compact wordless balance in Totals (green under plan, red over plan) and toggles details on click', async () => {
-  api.getServerDay.mockResolvedValue({
+  api.getDay.mockResolvedValue({
+    entries: [], totals: { kcal: 474, protein: 30.6, carbs: 20.1, fat: 31.2 },
     calorieGoal: {
       weeklyKcal: 12500,
       dayKcal: 1900,
@@ -54,6 +56,7 @@ it('shows compact wordless balance in Totals (green under plan, red over plan) a
   await flushPromises()
 
   const badge = view.get('[data-test=goal-balance]')
+  expect(api.getServerDay).not.toHaveBeenCalled()
   expect(badge.text()).toBe('−1844.3 kcal')
   expect(badge.classes()).toContain('goal-under')
   expect(badge.attributes('aria-label')).toBe('Under plan: 1844.3 kcal')
@@ -73,7 +76,8 @@ it.each([
   [0, '0 kcal', 'goal-under'],
   [null, '', ''],
 ] as const)('renders over-plan, zero, and null balance inside Totals: %s', async (deltaKcal, text, cls) => {
-  api.getServerDay.mockResolvedValue({
+  api.getDay.mockResolvedValue({
+    entries: [], totals: { kcal: 474, protein: 30.6, carbs: 20.1, fat: 31.2 },
     calorieGoal: deltaKcal === null
       ? null
       : { weeklyKcal: 14000, dayKcal: 2000, startDate: '2026-12-14', daysElapsed: 2, plannedKcal: 4000, actualKcal: 4000 + deltaKcal, deltaKcal },
@@ -110,8 +114,11 @@ it('loads per-weekday plan, fills equally, computes weekly total, saves and disa
   await view.get('[name="days.saturday"]').setValue('2500.5')
   expect(view.get('[data-test=weekly-total]').text()).toContain('15100.5')
 
+  const refresh = vi.fn()
+  const stop = onLocalWrite(refresh)
   await view.get('[data-test=goal-form]').trigger('submit')
   await flushPromises()
+  expect(refresh).toHaveBeenCalledOnce()
   expect(api.request).toHaveBeenCalledWith(
     'PUT',
     '/api/calorie-goal',
@@ -125,6 +132,8 @@ it('loads per-weekday plan, fills equally, computes weekly total, saves and disa
   await view.get('[data-test=disable-goal]').trigger('click')
   await flushPromises()
   expect(api.request).toHaveBeenLastCalledWith('DELETE', '/api/calorie-goal', undefined, expect.any(AbortSignal))
+  stop()
+  expect(refresh).toHaveBeenCalledTimes(2)
   view.unmount()
 })
 
