@@ -44,7 +44,8 @@ describe('SplitAddButton', () => {
   it('opens the quick entry form with one tap', async () => {
     const { router, wrapper: w } = await mountButton()
     const quick = w.find('[data-test="quick-entry-button"]')
-    expect(quick.attributes('aria-label')).toBe('Quick entry (kcal only)')
+    expect(quick.attributes('aria-label')).toBe('Quick entry')
+    expect(quick.attributes('title')).toBe('Quick entry')
     expect(quick.attributes('href')).toBe('/quick?date=2026-11-02')
 
     await quick.trigger('click')

@@ -285,6 +285,14 @@ export interface EstimateView {
   proposal: RecognitionProposal
 }
 
+/** Values are for the amounts eaten, not per 100 g. Only the editable totals go into a quick entry. */
+export interface QuickMealEstimate {
+  correlationId: string
+  items: (NutritionValues & { name: string; grams: number })[]
+  assumptions: string
+  totals: NutritionValues
+}
+
 // ---- server bodies ---------------------------------------------------------------------------
 
 /** An entry as `GET /api/days/{date}` returns it: the food by its integer id and by its uid. */

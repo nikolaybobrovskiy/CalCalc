@@ -1,22 +1,23 @@
 <script setup lang="ts">
 import { t } from '@/locale'
-import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import RejectedNotice from '@/components/RejectedNotice.vue'
 import RetiredNotice from '@/components/RetiredNotice.vue'
 import SaveStatus from '@/components/SaveStatus.vue'
-import { ApiError } from '@/api/client'
+import { ApiError, estimateQuickMeal } from '@/api/client'
 import { appSync } from '@/data/appSync'
 import { entryKey, localAccountId } from '@/data/db'
 import { deleteEntry, getDay, updateEntry } from '@/data/repo'
 import { formErrorsOf, rejectionOf } from '@/data/syncStatus'
-import type { EntryView } from '@/api/types'
+import type { EntryView, QuickMealEstimate } from '@/api/types'
 import { useRetireOnLeave } from '@/composables/useRetireOnLeave'
 import { useSave } from '@/composables/useSave'
 import { useToasts } from '@/composables/useToasts'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { dateLabel, isValidDate, todayLocal } from '@/lib/date'
 import { goBack } from '@/lib/navigation'
+import { formatInputNumber } from '@/lib/nutrition'
 import { buildQuick, emptyQuickDraft, quickDraftFrom, QUICK_MAX_NOTE, type QuickDraft } from '@/lib/quickEntry'
 
 const route = useRoute()
@@ -44,6 +45,88 @@ const ready = computed(() => !editing || entry.value !== null)
 /** A change of this entry that the server did not accept: saving the entry again replaces it. */
 const rejection = computed(() => (entryId !== null ? rejectionOf(appSync.state, entryKey(entryId)) : null))
 const discardingRejected = ref(false)
+
+const estimateRequest = shallowRef<AbortController | null>(null)
+const estimate = shallowRef<{ description: string; meal: QuickMealEstimate } | null>(null)
+const estimateError = ref('')
+const clarification = ref('')
+const description = computed(() => draft.value.note.trim())
+const estimateBlocked = computed(() => busy.value || !ready.value || deleting.value || discardingRejected.value)
+const estimateLabel = computed(() => estimateRequest.value ? t('Cancel estimate') : t('Estimate meal calories and macros'))
+const portions = computed(() => estimate.value?.meal.items.map(item =>
+  t('{name} — {grams} g', { name: item.name, grams: formatInputNumber(item.grams) })).join(', '))
+
+function cancelEstimate(): void {
+  estimateRequest.value?.abort()
+  estimateRequest.value = null
+}
+
+// An edit, even one the user later undoes, invalidates a pending answer. Retiring
+// the screen also cancels it, before the next view finishes loading.
+watch([draft, estimateBlocked], cancelEstimate, { deep: true, flush: 'sync' })
+watch(description, () => {
+  estimateError.value = ''
+  clarification.value = ''
+  if (description.value.length <= QUICK_MAX_NOTE) delete clientErrors.value.note
+})
+
+async function calculate(): Promise<void> {
+  if (estimateRequest.value) {
+    cancelEstimate()
+    return
+  }
+  if (estimateBlocked.value || !description.value) return
+  estimateError.value = ''
+  clarification.value = ''
+  if (description.value.length > QUICK_MAX_NOTE) {
+    clientErrors.value.note = [`At most ${QUICK_MAX_NOTE} characters.`]
+    return
+  }
+  delete clientErrors.value.note
+  const controller = new AbortController()
+  estimateRequest.value = controller
+  try {
+    const result = await estimateQuickMeal(description.value, controller.signal)
+    if (controller.signal.aborted) return
+    const { kcal, protein, fat, carbs } = result.totals
+    if (![kcal, protein, fat, carbs].every(Number.isFinite) || !Array.isArray(result.items) || !result.items.length
+        || !result.items.every(item => typeof item.name === 'string' && item.name.trim() && Number.isFinite(item.grams) && item.grams > 0)
+        || typeof result.assumptions !== 'string') {
+      estimateError.value = 'The meal estimate was incomplete or invalid.'
+      return
+    }
+    const next = {
+      note: draft.value.note, kcal: formatInputNumber(kcal), protein: formatInputNumber(protein),
+      fat: formatInputNumber(fat), carbs: formatInputNumber(carbs),
+    }
+    if (Object.keys(buildQuick(next).errors).length) {
+      estimateError.value = 'The meal estimate was incomplete or invalid.'
+      return
+    }
+    estimateRequest.value = null
+    draft.value = next
+    estimate.value = { description: description.value, meal: result }
+    clientErrors.value = {}
+  } catch (e) {
+    if (controller.signal.aborted) return
+    if (e instanceof ApiError && e.category === 'unreadable') {
+      estimateError.value = 'Please clarify the meal description.'
+      clarification.value = e.reason ?? ''
+    } else if (e instanceof ApiError && e.category === 'zero_calories') {
+      estimateError.value = 'Estimate: 0 kcal. Quick entries require more than 0 kcal.'
+    } else if (e instanceof ApiError && e.category === 'recognition_disabled') {
+      estimateError.value = 'Meal estimation is not configured.'
+    } else if (e instanceof ApiError && e.status === 429) {
+      estimateError.value = 'The calculator is busy. Try again later.'
+    } else if (e instanceof ApiError && e.kind === 'unreachable') {
+      estimateError.value = 'Meal estimation needs a connection.'
+    } else {
+      estimateError.value = 'Could not estimate the meal. Try again or enter the values manually.'
+    }
+  } finally {
+    if (estimateRequest.value === controller) estimateRequest.value = null
+  }
+}
 
 const dirty = computed(() => !retired.value && ready.value && (
   JSON.stringify(draft.value) !== JSON.stringify(initial.value)
@@ -112,7 +195,7 @@ async function load(): Promise<void> {
 
 async function save(): Promise<void> {
   // Nothing is sent while a save runs or after the screen was left.
-  if (busy.value || !ready.value) {
+  if (busy.value || !ready.value || estimateRequest.value) {
     return
   }
   if (!isValidDate(date.value)) {
@@ -254,20 +337,46 @@ onMounted(() => {
       </div>
 
       <div class="field">
-        <label for="quick-note">{{ t('Note (optional)') }}</label>
-        <input
-          id="quick-note"
-          v-model="draft.note"
-          class="input"
-          :class="{ invalid: fieldErrors('note').length > 0 }"
-          type="text"
-          :maxlength="QUICK_MAX_NOTE + 50"
-          :placeholder="t('Lunch at work')"
-          autocomplete="off"
-          :disabled="busy"
-          data-test="quick-note"
-        />
+        <label for="quick-note">{{ t('Meal description (optional)') }}</label>
+        <div class="description-row">
+          <input
+            id="quick-note"
+            v-model="draft.note"
+            class="input"
+            :class="{ invalid: fieldErrors('note').length > 0 }"
+            type="text"
+            :maxlength="QUICK_MAX_NOTE + 50"
+            :placeholder="t('2 eggs and an apple')"
+            autocomplete="off"
+            :disabled="busy"
+            data-test="quick-note"
+          />
+          <button
+            type="button" class="btn calculator" data-test="quick-estimate"
+            :disabled="estimateBlocked || !description" :aria-label="estimateLabel" :title="estimateLabel"
+            aria-describedby="estimate-status" @click="calculate"
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path v-if="estimateRequest" d="M6 6l12 12M18 6 6 18" />
+              <g v-else>
+                <rect x="4" y="2" width="16" height="20" rx="3" />
+                <rect x="7.5" y="5.5" width="9" height="3.5" rx="0.7" />
+                <path d="M8 12.5h.2m3.7 0h.2m3.7 0h.2M8 15.5h.2m3.7 0h.2m3.8 0v3M8 18.5h.2m3.7 0h.2" />
+              </g>
+            </svg>
+          </button>
+        </div>
         <span v-for="m in fieldErrors('note')" :key="m" class="field-error">{{ t(m) }}</span>
+        <div id="estimate-status" class="estimate-status muted" role="status" aria-atomic="true">
+          <div v-if="estimate && estimate.description !== description">{{ t('The estimate is for the previous description. Recalculate or check the values.') }}</div>
+          <span v-if="estimateRequest">{{ t('Estimating the meal… Tap × to cancel.') }}</span>
+          <span v-else-if="estimateError" class="field-error">{{ t(estimateError) }} {{ clarification }}</span>
+          <span v-else-if="!estimate">{{ t('The calculator sends only the description to OpenAI.') }}</span>
+          <div v-if="estimate && estimate.description === description && !estimateRequest">
+            <strong>{{ estimateError ? t('Last successful estimate') : t('AI estimate') }}:</strong>
+            {{ portions }}. {{ estimate.meal.assumptions }}
+          </div>
+        </div>
       </div>
 
       <div v-if="editing" class="field">
@@ -278,7 +387,7 @@ onMounted(() => {
 
       <SaveStatus :state="saver.state.value" :error="saver.error.value" @retry="save" />
 
-      <button type="submit" class="btn btn-primary save" :disabled="busy" data-test="quick-save">{{ t('Save') }}</button>
+      <button type="submit" class="btn btn-primary save" :disabled="busy || !!estimateRequest" data-test="quick-save">{{ t('Save') }}</button>
 
       <div v-if="editing" class="row actions">
         <button type="button" class="btn btn-danger" :disabled="deleting || busy" data-test="quick-delete" @click="remove">{{ t('Delete entry') }}</button>
@@ -296,6 +405,23 @@ onMounted(() => {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: var(--space-3);
+}
+
+.description-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--touch);
+  gap: var(--space-2);
+}
+
+.calculator {
+  padding: 0;
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.estimate-status {
+  font-size: var(--font-small);
+  overflow-wrap: anywhere;
 }
 
 .save {

@@ -1,7 +1,7 @@
 # CalCalc operations
 
 This page covers running the standalone AK0/0.3 CalCalc server (`calcalc_backend.exe`) on Windows:
-configuration (`host.prod.json`), environment variables, label photos & voice entry through Hermes,
+configuration (`host.prod.json`), environment variables, estimates via OpenAI, label photos & voice entry through Hermes,
 the native Windows service, rotating logs, verified SQLite backups, and restoring a backup.
 
 ## Configuration & environment variables
@@ -17,6 +17,7 @@ variables — never commit keys or tokens into JSON files.
 | `AK0_BIND` | `127.0.0.1:8080` | TCP bind address and port (production uses `127.0.0.1:5181`) |
 | `AK0_SESSION_KEY_HEX` | required when cookie auth enabled | At least 32 cryptographically random bytes in hex for HMAC-SHA256 cookie signing; persist across restarts |
 | `AK0_HERMES_KEY` | unset | Bearer token for Hermes upstream (`upstreams.hermes.bearer_env`) |
+| `OPENAI_API_KEY` | unset | Server-only API key for the optional quick-entry calculator (`upstreams.openai.bearer_env`) |
 | `AK0_MCP_TOKEN` | unset | Bearer token enabling stateless `POST /mcp` and voice entry (`bearer_token.token_env`) |
 | `AK0_LOG_DIR` | optional | Early log folder used before `host.prod.json` is parsed (recommended for Windows Service troubleshooting) |
 | `AK0_SERVICE_NAME` | `calcalc_backend` | Windows Service name (set to `CalCalc` in service environment) |
@@ -117,6 +118,34 @@ mcp_servers:
 `POST /mcp` is stateless (single SSE event per JSON-RPC call, `202` for notifications) and maps
 strictly to the enabled legacy owner (`4ca1ca1c-0000-4000-8000-000000000001`). It exposes read-only
 `search_foods` and `recent_entries`.
+
+## Quick-entry calculator (OpenAI)
+
+This integration is **off by default** and independent of Hermes. To enable it:
+
+1. In the active host profile, copy `upstreams.openai` from `deploy/host.prod.json.example`
+   if upgrading an older profile, then set `upstreams.openai.enabled` to `true`. Keep
+   `base_url` at `https://api.openai.com` and `bearer_env` at `OPENAI_API_KEY`. Do not replace
+   other upstreams or overwrite the production profile. The optional `strings.quickMealModel`
+   and `strings.quickMealReasoningEffort` settings default to `gpt-6.3-astra` and `high`.
+2. Supply `OPENAI_API_KEY` in the backend process environment. For the Windows service,
+   add a separate `OPENAI_API_KEY=…` entry to its existing `Environment` multi-string under
+   `HKLM\SYSTEM\CurrentControlSet\Services\CalCalc`, preserving the other entries. Restrict
+   access to service secrets. Install and update scripts preserve this entry; they do not
+   import a key from Hermes or the installer’s shell. Never put it in JSON or the web bundle.
+3. Restart the backend for changes to take effect. Without the configuration or key the
+   calculator reports that it is unavailable; entering and saving values manually still works.
+
+All enabled, signed-in users share the API billing account. Only a calculator tap sends the
+trimmed description (up to 200 UTF-16 units) via `POST /api/recognitions/quick-meal` to the
+backend. The backend makes one direct `POST /v1/responses` with `store: false`, no tools,
+no history, no catalogue and no fallback. The supplied profile allows one in-flight estimate
+with a 120 s timeout. Cancelling discards the result; it may not stop an already billed call.
+
+CalCalc validates each consumed portion, sums the unrounded nutrients and rounds the totals
+once to one decimal. A vague meal returns `422` with a clarification, never partial totals.
+The form shows the assumed portions and lets the user correct the estimates. Only **Save**
+writes a normal quick entry with its note and totals. No catalogue items are created.
 
 ## Barcodes and Open Food Facts
 

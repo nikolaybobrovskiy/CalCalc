@@ -28,13 +28,20 @@
       "headers": {"User-Agent": "CalCalc/1.0.0 (personal food log)", "Accept": "application/json"},
       "rate_limit": {"calls": 10, "window_seconds": 60}
     },
+    "openai": {
+      "enabled": false, "base_url": "https://api.openai.com", "bearer_env": "OPENAI_API_KEY",
+      "timeout_ms": 120000, "max_response_bytes": 131072, "concurrency_gate": 1
+    },
     "hermes": {
       "enabled": false, "base_url": "", "timeout_ms": 60000, "max_timeout_ms": 120000, "bearer_env": "AK0_HERMES_KEY",
       "concurrency_gate": 1, "gated_methods": ["POST"]
     }
   },
   "integers": {"maxImageBytes": 2000000, "entryTextTimeoutMs": 120000},
-  "strings": {"provider": "", "model": "", "reasoningEffort": ""},
+  "strings": {
+    "provider": "", "model": "", "reasoningEffort": "",
+    "quickMealModel": "gpt-6.3-astra", "quickMealReasoningEffort": "high"
+  },
   "bearer_token": {"prefix": "/mcp", "principal": "4ca1ca1c-0000-4000-8000-000000000001", "token_env": "AK0_MCP_TOKEN"},
   "cookie": {"name": "CalCalc.Auth", "lifetime_seconds": 2592000, "sliding": true, "secure_only": true},
   "password_iterations": 210000,

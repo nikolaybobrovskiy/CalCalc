@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -67,7 +68,8 @@ def _http(
         with _OPENER.open(req, timeout=timeout) as resp:
             return resp.status, dict(resp.headers.items()), resp.read()
     except urllib.error.HTTPError as err:
-        return err.code, dict(err.headers.items()), err.read()
+        with err:
+            return err.code, dict(err.headers.items()), err.read()
 
 
 def _extract_cookie(headers: dict[str, str], name: str = 'CalCalc.Auth') -> str:
@@ -82,6 +84,9 @@ class _StubState:
         self.voice_food_uid: str = ''
         self.hermes_calls: list[str] = []
         self.off_calls: list[str] = []
+        self.openai_key = secrets.token_hex(24)
+        self.openai_calls: list[dict] = []
+        self.openai_reply: tuple[int, dict] = (500, {})
 
 
 def _start_stub_server(state: _StubState) -> tuple[ThreadingHTTPServer, str]:
@@ -120,7 +125,13 @@ def _start_stub_server(state: _StubState) -> tuple[ThreadingHTTPServer, str]:
         def do_POST(self) -> None:
             length = int(self.headers.get('Content-Length', '0'))
             raw = self.rfile.read(length) if length else b''
-            if self.path == '/v1/chat/completions':
+            if self.path == '/v1/responses':
+                state.openai_calls.append(json.loads(raw))
+                if self.headers.get('Authorization') != f'Bearer {state.openai_key}':
+                    self._json(401, {})
+                else:
+                    self._json(*state.openai_reply)
+            elif self.path == '/v1/chat/completions':
                 state.hermes_calls.append(self.path)
                 payload = json.loads(raw.decode('utf-8'))
                 msgs = json.dumps(payload.get('messages', []), ensure_ascii=False)
@@ -208,7 +219,8 @@ class CalCalcBackendIntegrationTests(unittest.TestCase):
         profile['upstreams']['openFoodFacts']['base_url'] = cls.stub_url
         profile['upstreams']['hermes']['enabled'] = True
         profile['upstreams']['hermes']['base_url'] = cls.stub_url
-        profile['strings'] = {'provider': 'stub', 'model': 'stub-model', 'reasoningEffort': ''}
+        profile['upstreams']['openai'].update(enabled=True, base_url=cls.stub_url, timeout_ms=5000)
+        profile['strings'].update(provider='stub', model='stub-model', reasoningEffort='')
         profile['static_spa'] = {'root': str(cls.spa_dir), 'exclude': ['/api', '/mcp']}
         profile['backup'] = {
             'folder': str(cls.backup_dir),
@@ -235,6 +247,7 @@ class CalCalcBackendIntegrationTests(unittest.TestCase):
             'AK0_BIND': f'127.0.0.1:{cls.port}',
             'AK0_SESSION_KEY_HEX': secrets.token_hex(32),
             'AK0_HERMES_KEY': 'stub-hermes-secret',
+            'OPENAI_API_KEY': cls.stub_state.openai_key,
             'AK0_MCP_TOKEN': cls.mcp_token,
             'AK0_LOG_DIR': str(cls.log_dir),
         })
@@ -674,6 +687,160 @@ class CalCalcBackendIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 200, msg=raw.decode('utf-8', 'replace'))
         sse_json = json.loads(raw.decode('utf-8').split('data: ', 1)[1].strip())
         self.assertIn('Stub Oats', sse_json['result']['content'][0]['text'])
+
+
+    def test_quick_meal_estimates_whole_portions_without_writes(self) -> None:
+        cookie, me = self._login(self.owner_user, self.owner_pass)
+        description = 'Два яйца и "яблоко"'
+        items = [
+            dict(name='Яйца', grams=100, kcal=157.24, protein=12.64, fat=10.5, carbs=1.1),
+            dict(name='Яблоко', grams=160, kcal=82.41, protein=1.71, fat=0.3, carbs=18.2),
+        ]
+        proposal = dict(items=items, assumptions='Яйца без масла.', reason='')
+        self.stub_state.openai_reply = (200, _response(proposal))
+        before = len(self.stub_state.openai_calls), len(self.stub_state.hermes_calls)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            def counts():
+                return db.execute('SELECT (SELECT count(*) FROM Entries), (SELECT count(*) FROM Foods), '
+                                  '(SELECT count(*) FROM SyncOps)').fetchone()
+            saved = counts()
+            code, _, raw = _http(
+                self.base_url, 'POST', '/api/recognitions/quick-meal',
+                headers=self._auth_headers(cookie, me['id'], unsafe=True),
+                body={'description': f'  {description}  '},
+            )
+            self.assertEqual(code, 200, raw)
+            self.assertEqual(counts(), saved)
+        result = json.loads(raw)
+        self.assertEqual(result['totals'], dict(kcal=239.7, protein=14.4, fat=10.8, carbs=19.3))
+        self.assertEqual(result['items'], items)
+        self.assertEqual(result['assumptions'], proposal['assumptions'])
+        self.assertEqual(len(self.stub_state.hermes_calls), before[1])
+        self.assertEqual(len(self.stub_state.openai_calls), before[0] + 1)
+        sent = self.stub_state.openai_calls[-1]
+        self.assertEqual(sent['model'], 'gpt-6.3-astra')
+        self.assertEqual(sent['reasoning'], {'effort': 'high'})
+        self.assertEqual(sent['tools'], [])
+        self.assertEqual(sent['tool_choice'], 'none')
+        self.assertIs(sent['store'], False)
+        self.assertEqual(json.loads(sent['input']), {'description': description})
+        self.assertNotIn(description, sent['instructions'])
+        self.assertIn('Russia', sent['instructions'])
+        fmt = sent['text']['format']
+        self.assertEqual(fmt['type'], 'json_schema')
+        self.assertIs(fmt['strict'], True)
+        for schema in (fmt['schema'], fmt['schema']['properties']['items']['items']):
+            self.assertIs(schema['additionalProperties'], False)
+            self.assertEqual(set(schema['properties']), set(schema['required']))
+
+    def test_quick_meal_checks_input_before_inference(self) -> None:
+        cookie, me = self._login(self.owner_user, self.owner_pass)
+        headers = self._auth_headers(cookie, me['id'], unsafe=True)
+        path = '/api/recognitions/quick-meal'
+        before = len(self.stub_state.openai_calls)
+        for key, status in (('Cookie', 401), ('X-CalCalc-Request', 403), ('X-CalCalc-User', 409)):
+            missing = {k: v for k, v in headers.items() if k != key}
+            code, _, _ = _http(self.base_url, 'POST', path, headers=missing, body={'description': 'Egg'})
+            self.assertEqual(code, status, key)
+        for body in ({}, {'description': '   '}, {'description': 42}, {'description': 'x' * 201},
+                     {'description': '🍎' * 101}, b'{"description":"egg","description":"toast"}'):
+            code, _, _ = _http(self.base_url, 'POST', path, headers={**headers, 'Content-Type': 'application/json'}, body=body)
+            self.assertEqual(code, 400)
+        self.assertEqual(len(self.stub_state.openai_calls), before)
+
+    def test_quick_meal_checks_each_portion_and_explains_zero_calories(self) -> None:
+        cookie, me = self._login(self.owner_user, self.owner_pass)
+        headers = self._auth_headers(cookie, me['id'], unsafe=True)
+        water = dict(name='Water', grams=250, kcal=0, protein=0, fat=0, carbs=0)
+        oil = dict(name='Oil', grams=10, kcal=90, protein=0, fat=10, carbs=0)
+
+        def estimate(items):
+            self.stub_state.openai_reply = (200, _response(dict(items=items, assumptions='', reason='')))
+            code, _, raw = _http(self.base_url, 'POST', '/api/recognitions/quick-meal', headers=headers,
+                                 body={'description': ', '.join(i['name'] for i in items)})
+            return code, json.loads(raw)
+
+        for invalid in (dict(name='Chocolate', grams=25, kcal=490, protein=6, fat=30, carbs=50),
+                        dict(oil, kcal=96), dict(oil, protein=1)):
+            with self.subTest(item=invalid):
+                # Another item's water must not compensate for impossible numbers.
+                status, result = estimate([water, invalid])
+                self.assertEqual(status, 502)
+                self.assertEqual(result['category'], 'invalid_response')
+                self.assertNotIn('totals', result)
+        status, result = estimate([water])
+        self.assertEqual(status, 422)
+        self.assertEqual(result['category'], 'zero_calories')
+        self.assertNotIn('totals', result)
+        for macro in ('protein', 'fat', 'carbs'):
+            for kcal in (0, 0.04):
+                with self.subTest(macro=macro, kcal=kcal):
+                    status, result = estimate([{**water, 'kcal': kcal, macro: 0.1}])
+                    self.assertEqual((status, result['category']), (422, 'zero_calories'))
+                    self.assertNotIn('totals', result)
+            with self.subTest(over_limit=macro):
+                status, result = estimate([{**water, macro: 0.1}] * 2)
+                self.assertEqual((status, result['category']), (502, 'invalid_response'))
+                self.assertNotIn('totals', result)
+        status, result = estimate([dict(water, kcal=0.05, carbs=0.1)])
+        self.assertEqual(status, 200)
+        self.assertEqual(result['totals']['kcal'], 0.1)
+        status, result = estimate([water, oil])
+        self.assertEqual(status, 200)
+        self.assertEqual(result['totals'], dict(kcal=90, protein=0, fat=10, carbs=0))
+
+    def test_quick_meal_declines_and_bad_answers_do_not_fill_partially(self) -> None:
+        cookie, me = self._login(self.owner_user, self.owner_pass)
+        headers = self._auth_headers(cookie, me['id'], unsafe=True)
+
+        def send(answer, status=200):
+            self.stub_state.openai_reply = (status, answer)
+            code, _, raw = _http(self.base_url, 'POST', '/api/recognitions/quick-meal', headers=headers,
+                                 body={'description': 'Обед на работе'})
+            self.assertNotIn(b'totals', raw)
+            self.assertNotIn(b'PRIVATE_ERROR', raw)
+            return code, json.loads(raw)
+
+        reason = 'Что было на обед?'
+        code, problem = send(_response(dict(items=[], assumptions='', reason=reason)))
+        self.assertEqual((code, problem['category'], problem['reason']), (422, 'unreadable', reason))
+        item = dict(name='Egg', grams=50, kcal=77, fat=5, protein=6, carbs=1)
+        proposal = dict(items=[item], assumptions='', reason='')
+        refused = _response(proposal)
+        refused['output'][1]['content'] = [{'type': 'refusal', 'refusal': 'PRIVATE_ERROR'}]
+        duplicate = _response(proposal)
+        duplicate['output'].append(duplicate['output'][1])
+        commentary = _response(proposal)
+        commentary['output'][1]['phase'] = 'commentary'
+        for answer in (refused, duplicate, {**_response(proposal), 'status': 'incomplete'},
+                       _response({**proposal, 'items': []}), _response({**proposal, 'reason': reason}),
+                       _response({**proposal, 'items': [item] * 21}),
+                       _response({**proposal, 'items': [dict(item, kcal=0)]}),
+                       _response({**proposal, 'items': [item, dict(item, kcal=10000)]}),
+                       _response({**proposal, 'items': [item, dict(item, protein=1000)]})):
+            code, problem = send(answer)
+            self.assertEqual((code, problem['category']), (502, 'invalid_response'))
+        for key, value in (('name', ' '), ('grams', 0), ('fat', -0.1), ('protein', '1'), ('carbs', None),
+                           ('kcal', 10**32)):
+            with self.subTest(key=key):
+                code, problem = send(_response({**proposal, 'items': [item, {**item, key: value}]}))
+                self.assertEqual((code, problem['category']), (502, 'invalid_response'))
+        for status, expected in ((401, 502), (429, 429), (500, 502)):
+            code, _ = send({'error': 'PRIVATE_ERROR'}, status)
+            self.assertEqual(code, expected)
+        for invalid in (commentary, _response({**proposal, 'items': [dict(item, basis='Per100g')]})):
+            with self.subTest(invalid=invalid):
+                code, problem = send(invalid)
+                self.assertEqual((code, problem['category']), (502, 'invalid_response'))
+
+
+def _response(proposal: dict) -> dict:
+    return {'status': 'completed', 'error': None, 'incomplete_details': None, 'output': [
+        {'type': 'reasoning', 'summary': []},
+        {'type': 'message', 'role': 'assistant', 'status': 'completed', 'content': [
+            {'type': 'output_text', 'text': json.dumps(proposal)},
+        ]},
+    ]}
 
 
 if __name__ == '__main__':

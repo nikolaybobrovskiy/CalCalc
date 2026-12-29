@@ -12,8 +12,8 @@ defineProps<{ to: RouteLocationRaw; quickTo: RouteLocationRaw }>()
     <RouterLink
       class="btn btn-primary quick"
       :to="quickTo"
-      :aria-label="t('Quick entry (kcal only)')"
-      :title="t('Quick entry (kcal only)')"
+      :aria-label="t('Quick entry')"
+      :title="t('Quick entry')"
       data-test="quick-entry-button"
     >
       <span aria-hidden="true">⚡&#xFE0E;</span>

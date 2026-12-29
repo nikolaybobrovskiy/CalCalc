@@ -10,7 +10,10 @@ into the native server and into `#![no_std]` WebAssembly for offline client calc
 AI photo recognition, estimates by name and voice entry are available to all enabled
 users through one shared Hermes account. CalCalc logins and stored diaries stay separate,
 but the upstream agent's tools are shared, not isolated per user. See the AI trust boundary in
-[operations](docs/operations.md#label-photos-hermes).
+[operations](docs/operations.md#label-photos-estimates-by-name--voice-entry-hermes).
+The optional [quick-entry calculator](docs/operations.md#quick-entry-calculator-openai) sends only
+the meal description to OpenAI through the backend, without Hermes or web search. Check or edit
+the estimated totals and press Save to log the meal. Manual quick entry works without a key.
 The design is in [docs/designs/calcalc.md](docs/designs/calcalc.md).
 
 The interface supports English and Russian. The header menu's **Language** selector

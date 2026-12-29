@@ -10,6 +10,7 @@ import type {
   HealthView,
   OpenFoodFactsLookup,
   PushOp,
+  QuickMealEstimate,
   RecognitionView,
   ServerDayView,
   ServerEntryView,
@@ -38,7 +39,7 @@ export class ApiError extends Error {
   readonly fieldErrors: Record<string, string[]>
   /** The problem's `category` extension when the server sends one (recognition errors), else null. */
   readonly category: string | null
-  /** The problem's `reason` extension (why Hermes could not read a label), else null. */
+  /** The problem's `reason` extension (e.g. what to clarify in the description), else null. */
   readonly reason: string | null
 
   constructor(kind: ApiErrorKind, message: string, status: number | null = null, fieldErrors: Record<string, string[]> = {}, category: string | null = null, reason: string | null = null) {
@@ -254,6 +255,9 @@ export const recognize = async (image: Blob, signal?: AbortSignal): Promise<Reco
 /** Asks Hermes for typical values of the named food (design item 75); the server writes nothing. */
 export const estimateByName = async (food: EstimateRequest, signal?: AbortSignal): Promise<EstimateView> =>
   (await request<EstimateView>('POST', '/api/recognitions/by-name', food, signal)).data
+/** The backend estimates the entire meal without looking up or creating foods. */
+export const estimateQuickMeal = async (description: string, signal: AbortSignal): Promise<QuickMealEstimate> =>
+  (await request<QuickMealEstimate>('POST', '/api/recognitions/quick-meal', { description }, signal)).data
 /** Voice entry (design item 77): Hermes matches the spoken text to the user's foods; the server writes nothing. */
 export const entryText = async (body: EntryTextRequest, signal?: AbortSignal): Promise<EntryTextView> =>
   (await request<EntryTextView>('POST', '/api/recognitions/entry-text', body, signal)).data

@@ -7,6 +7,7 @@ import sync_wire;
 import off_mapper;
 import prompts;
 import recognition;
+import quick_meal;
 import mcp_protocol;
 
 @json(string_enum, stj_strict)
@@ -3116,6 +3117,89 @@ handler estimate_by_name(trace: string) -> HttpResponse caps(config.read, db.pro
     }
 }
 route by_name POST "/api/recognitions/by-name" auth(user) trace(ctx) -> estimate_by_name(ctx)
+
+// Whole portions, not food records. The model never chooses the sum or writes a diary entry.
+@json(camel_case, stj_strict) struct QuickMealView {
+    correlation_id: string, items: List<quick_meal.Item>, assumptions: string, totals: TotalsView,
+}
+fn meal_item_values(p: quick_meal.Item) -> calcalc_core.NutritionValues {
+    calcalc_core.NutritionValues { kcal: p.kcal, protein: p.protein, fat: p.fat, carbs: p.carbs }
+}
+fn valid_meal_item(p: quick_meal.Item) -> bool {
+    if str_trim(p.name) == "" || str_utf16_len(p.name) > 100 || calcalc_core.validate_grams(p.grams) != 0
+        || p.kcal < 0m || p.kcal > 10000m || p.protein < 0m || p.protein > 1000m
+        || p.fat < 0m || p.fat > 1000m || p.carbs < 0m || p.carbs > 1000m { false } else {
+        // Check each eaten portion independently; water cannot dilute an impossible estimate.
+        let limits = calcalc_core.check_per100g_limits(meal_item_values(p), true, p.grams);
+        !limits.kcal_over && !limits.macros_over
+    }
+}
+fn quick_meal_totals(items: List<quick_meal.Item>) -> Option<TotalsView> {
+    let valid = for p in items fold ok = true { ok && valid_meal_item(p) };
+    if !valid { Option::None } else {
+        let zero = calcalc_core.NutritionValues { kcal: 0m, protein: 0m, fat: 0m, carbs: 0m };
+        let sum = for p in items fold acc = zero {
+            calcalc_core.add_nutrition_totals(acc, meal_item_values(p))
+        };
+        let t = TotalsView { kcal: calcalc_core.round_nutrition(sum.kcal), protein: calcalc_core.round_nutrition(sum.protein),
+            fat: calcalc_core.round_nutrition(sum.fat), carbs: calcalc_core.round_nutrition(sum.carbs) };
+        // Zero kcal with only traces (one displayed step per macro) is unsavable, not a service error.
+        if t.kcal == 0m && t.protein <= 0.1m && t.fat <= 0.1m && t.carbs <= 0.1m { Option::Some(t) }
+        else if calcalc_core.validate_quick_kcal(t.kcal) != 0 || calcalc_core.validate_quick_macro(t.protein) != 0
+            || calcalc_core.validate_quick_macro(t.fat) != 0 || calcalc_core.validate_quick_macro(t.carbs) != 0 { Option::None }
+        else { Option::Some(t) }
+    }
+}
+fn meal_result(ids: RequestIds, body: string) -> HttpResponse {
+    let bad = failure(ids, 502, "Invalid estimate", "The meal estimate was incomplete or invalid.", "invalid_response");
+    match quick_meal.response(body) {
+        Option::None => bad,
+        Option::Some(meal) => if list_len(meal.items) == 0 {
+            lookup_problem(ids, 422, "No estimate", "Please clarify the meal description.", "unreadable",
+                Option::Some(quick_meal.reason(meal)))
+        } else {
+            let totals: Option<TotalsView> = try_overflow { quick_meal_totals(meal.items) } else { Option::None };
+            match totals {
+                Option::None => bad,
+                Option::Some(t) => if t.kcal == 0m {
+                    failure(ids, 422, "Zero calories", "Quick entries require more than 0 kcal.", "zero_calories")
+                } else {
+                    lookup_ok(json_encode(QuickMealView { correlation_id: ids.correlation,
+                        items: meal.items, assumptions: str_trim(meal.assumptions), totals: t }))
+                },
+            }
+        },
+    }
+}
+handler estimate_quick_meal(trace: string) -> HttpResponse
+caps(config.read, db.probe, rand.uuid, http.request, http.client(openai)) {
+    let ids = request_ids(trace);
+    let model = str_trim(config_string("quickMealModel", "gpt-6.3-astra"));
+    let effort = str_trim(config_string("quickMealReasoningEffort", "high"));
+    if !credential_active() { ai_forbidden(ids) }
+    else if !upstream_enabled("openai") || model == "" || effort == "" {
+        failure(ids, 404, "Not found", "Meal estimation is not configured.", "recognition_disabled")
+    } else {
+        match quick_meal.request(json_text(), model, effort) {
+            Result::Err(e) => bad_ai_input(ids, e),
+            Result::Ok(payload) => {
+                let headers: Map<string, string> = map_empty();
+                let json_headers = map_set(headers, "Content-Type", "application/json");
+                match http_request("openai", "POST", "/v1/responses", json_headers, payload, 0) {
+                    Result::Err(e) => match e {
+                        "busy" => failure(ids, 429, "Busy", "Another meal estimate is running.", e),
+                        "timeout" => failure(ids, 504, "Timeout", "Meal estimation timed out.", e),
+                        _ => failure(ids, 502, "OpenAI error", "Meal estimation is unavailable.", "unreachable"),
+                    },
+                    Result::Ok(r) => if r.status == 200 { meal_result(ids, r.body) }
+                        else if r.status == 429 { failure(ids, 429, "Busy", "Try again later.", "rate_limited") }
+                        else { failure(ids, 502, "OpenAI error", "Meal estimation is unavailable.", "upstream_error") },
+                }
+            },
+        }
+    }
+}
+route quick_meal_estimate POST "/api/recognitions/quick-meal" auth(user) trace(ctx) -> estimate_quick_meal(ctx)
 
 fn upload_error(ids: RequestIds, error: string, max: i64) -> HttpResponse {
     match error {

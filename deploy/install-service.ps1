@@ -1,8 +1,8 @@
 # Installs or reconfigures the CalCalc Windows service for the AK0/0.3 native backend.
 # Run in an elevated PowerShell:
 #   powershell -ExecutionPolicy Bypass -File deploy\install-service.ps1
-# Secrets are read from Hermes .env and persisted only in the service's own registry
-# Environment value; nothing secret is printed or committed.
+# Hermes secrets come from its .env. Keep a separately provisioned OpenAI key in
+# the service environment; never copy one from Hermes or the installing user.
 param(
     [string]$AppDir = 'I:\progs\CalCalc\app',
     [string]$DataDir = 'I:\progs\CalCalc\data',
@@ -65,6 +65,8 @@ $reg = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
 $sessionKey = Get-OrCreateSessionKey $reg
 $hermesKey  = Read-EnvValue 'API_SERVER_KEY'
 $mcpToken   = Read-EnvValue 'CALCALC_MCP_TOKEN'
+$openAiEntry = (Get-ItemProperty -Path $reg -Name Environment -ErrorAction SilentlyContinue).Environment |
+    Where-Object { $_ -match '^OPENAI_API_KEY=.+' } | Select-Object -First 1
 
 $envLines = @(
     "AK0_SERVICE_NAME=$name",
@@ -76,9 +78,10 @@ $envLines = @(
 )
 if ($hermesKey) { $envLines += "AK0_HERMES_KEY=$hermesKey" }
 if ($mcpToken)  { $envLines += "AK0_MCP_TOKEN=$mcpToken" }
+if ($openAiEntry) { $envLines += $openAiEntry }
 
 New-ItemProperty -Path $reg -Name Environment -PropertyType MultiString -Force -Value $envLines | Out-Null
-Remove-Variable sessionKey, hermesKey, mcpToken, envLines
+Remove-Variable sessionKey, hermesKey, mcpToken, openAiEntry, envLines
 
 Start-Service $name
 Start-Sleep -Seconds 3

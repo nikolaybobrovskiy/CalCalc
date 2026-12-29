@@ -71,6 +71,9 @@ $reg = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
 $sessionKey = Get-OrCreateSessionKey $reg
 $hermesKey  = Read-EnvValue 'API_SERVER_KEY'
 $mcpToken   = Read-EnvValue 'CALCALC_MCP_TOKEN'
+# Preserve only a separately provisioned service key, never the installing user's key.
+$openAiEntry = (Get-ItemProperty -Path $reg -Name Environment -ErrorAction SilentlyContinue).Environment |
+    Where-Object { $_ -match '^OPENAI_API_KEY=.+' } | Select-Object -First 1
 
 $envLines = @(
     "AK0_SERVICE_NAME=$name",
@@ -82,9 +85,10 @@ $envLines = @(
 )
 if ($hermesKey) { $envLines += "AK0_HERMES_KEY=$hermesKey" }
 if ($mcpToken)  { $envLines += "AK0_MCP_TOKEN=$mcpToken" }
+if ($openAiEntry) { $envLines += $openAiEntry }
 
 New-ItemProperty -Path $reg -Name Environment -PropertyType MultiString -Force -Value $envLines | Out-Null
-Remove-Variable sessionKey, hermesKey, mcpToken, envLines
+Remove-Variable sessionKey, hermesKey, mcpToken, openAiEntry, envLines
 
 Start-Service $name
 Start-Sleep -Seconds 3
